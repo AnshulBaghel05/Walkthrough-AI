@@ -348,7 +348,7 @@ export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
           <div>
             Engine:{' '}
             <strong className="uppercase font-mono text-slate-900">
-              {liveJob.provider === 'deapi' ? 'DeAPI AI' : 'Ken Burns (FFmpeg)'}
+              DeAPI AI
             </strong>
             {liveJob.model ? ` • Model: ${liveJob.model}` : ''}
           </div>

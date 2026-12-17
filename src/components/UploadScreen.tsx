@@ -12,20 +12,24 @@ import {
   Film,
   CheckCircle2,
   RefreshCw,
-  Sliders,
   Compass,
   Wand2,
+  Clock,
+  X,
 } from 'lucide-react';
 import {
   createJob,
   fetchModels,
   fetchPresets,
   fetchProviders,
+  finalizeServerlessJob,
   prepareImagesForServerless,
+  submitClipToServerless,
   DeapiModel,
   HealthResponse,
   MotionPreset,
   ProviderItem,
+  StructuredApiError,
 } from '../api/client';
 
 interface FileWithMeta {
@@ -37,6 +41,14 @@ interface FileWithMeta {
   customPrompt: string;
 }
 
+interface SubmissionProgress {
+  sceneIndex: number;
+  totalScenes: number;
+  phase: 'submitting' | 'cooldown' | 'finalizing';
+  cooldownSec: number;
+  message: string;
+}
+
 interface UploadScreenProps {
   health?: HealthResponse | null;
   onJobStarted: (jobId: string) => void;
@@ -45,6 +57,7 @@ interface UploadScreenProps {
 const MAX_UPLOAD_MB = 25;
 const MAX_IMAGES = 50;
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const DEFAULT_MODEL_SLUG = 'Ltx2_5_22B_Dist_INT8';
 
 const ASPECT_OPTIONS: { id: string; label: string; rw: number; rh: number }[] = [
   { id: '16:9', label: '16:9 Landscape', rw: 16, rh: 9 },
@@ -94,20 +107,37 @@ function computeModelResolution(
   return { width: w, height: h };
 }
 
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Submission cancelled.', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Submission cancelled.', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted }) => {
   const [items, setItems] = useState<FileWithMeta[]>([]);
   const [providers, setProviders] = useState<ProviderItem[]>([]);
   const [providersError, setProvidersError] = useState<string | null>(null);
-  const [selectedProvider, setSelectedProvider] = useState<string>('deapi');
 
   // DeAPI dynamic model & preset state
   const [models, setModels] = useState<DeapiModel[]>([]);
   const [modelsIsLive, setModelsIsLive] = useState<boolean>(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  const [selectedModelSlug, setSelectedModelSlug] = useState<string>('Ltx2_5_22B_Dist_INT8');
+  const [selectedModelSlug, setSelectedModelSlug] = useState<string>(DEFAULT_MODEL_SLUG);
 
   const [presets, setPresets] = useState<MotionPreset[]>([]);
-  const [globalPreset, setGlobalPreset] = useState<string>('cinematic_room_reveal');
+  const [globalPreset, setGlobalPreset] = useState<string>('luxury_room_reveal');
   const [globalCustomPrompt, setGlobalCustomPrompt] = useState<string>('');
   const [negativePrompt, setNegativePrompt] = useState<string>('');
 
@@ -117,10 +147,10 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
   const [fps, setFps] = useState<number>(24);
   const [steps, setSteps] = useState<number>(8);
   const [guidance, setGuidance] = useState<number>(7.5);
-  const [ffmpegDurationS, setFfmpegDurationS] = useState<number>(3.5);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [submissionProgress, setSubmissionProgress] = useState<SubmissionProgress | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [replaceIndex, setReplaceIndex] = useState<number | null>(null);
@@ -128,6 +158,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const itemsRef = useRef<FileWithMeta[]>([]);
+  const submitAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     itemsRef.current = items;
@@ -135,6 +166,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
 
   useEffect(() => {
     return () => {
+      submitAbortRef.current?.abort();
       itemsRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
     };
   }, []);
@@ -153,13 +185,13 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
             : defaultFound?.slug || data.models[0].slug
         );
       } else {
-        setSelectedModelSlug('');
+        setSelectedModelSlug(data.default_model || DEFAULT_MODEL_SLUG);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Could not fetch DeAPI models:', err);
       setModels([]);
       setModelsIsLive(false);
-      setModelsError(err?.message || 'Unable to load DeAPI models from backend.');
+      setModelsError(err instanceof Error ? err.message : 'Unable to load DeAPI models from backend.');
     }
   };
 
@@ -168,15 +200,14 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
       .then((data) => {
         setProviders(data.providers || []);
         setProvidersError(null);
-        setSelectedProvider(data.default || 'deapi');
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         console.warn('Could not load providers list:', err);
         setProviders([]);
-        setProvidersError(err?.message || 'Failed to load video engines from backend.');
+        setProvidersError(err instanceof Error ? err.message : 'Failed to load DeAPI provider info.');
       });
 
-    loadModels(false);
+    void loadModels(false);
 
     fetchPresets()
       .then((data) => {
@@ -407,7 +438,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         await createSampleBlob('2. Living Room', '#0f766e'),
         await createSampleBlob('3. Chef Kitchen', '#334155'),
       ];
-      const presetDefaults = ['exterior_reveal', 'cinematic_room_reveal', 'slow_dolly_in'];
+      const presetDefaults = ['exterior_property_reveal', 'luxury_room_reveal', 'kitchen_showcase'];
       const newItems: FileWithMeta[] = sampleFiles.map((file, idx) => ({
         id: Math.random().toString(36).substring(2, 9),
         file,
@@ -425,10 +456,13 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
     }
   };
 
-  const selectedProviderMeta = providers.find((p) => p.id === selectedProvider);
-  const isProviderReady = selectedProviderMeta ? selectedProviderMeta.is_available : false;
-  const isServerlessRuntime = Boolean(health?.capabilities?.serverless);
-  const isMultiClipStitching = health?.capabilities?.multi_clip_stitching !== false;
+  const deapiProvider = providers.find((p) => p.id === 'deapi');
+  const isProviderReady = deapiProvider ? deapiProvider.is_available : Boolean(health?.deapi_configured);
+  const isServerlessRuntime = Boolean(health?.capabilities?.serverless ?? true);
+
+  const handleCancelSubmit = () => {
+    submitAbortRef.current?.abort();
+  };
 
   const handleSubmit = async () => {
     if (isSubmitting) return;
@@ -438,53 +472,192 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
     }
     if (!isProviderReady) {
       setErrorMsg(
-        selectedProvider === 'deapi'
-          ? modelsError ||
-            'DeAPI AI requires DEAPI_API_KEY configured on the server before generating videos.'
-          : 'The selected engine is unavailable in this server runtime.'
+        modelsError ||
+          'DeAPI AI requires DEAPI_API_KEY configured on the server before generating videos.'
       );
       return;
     }
 
     setErrorMsg(null);
     setIsSubmitting(true);
+    setSubmissionProgress(null);
+
+    const abortController = new AbortController();
+    submitAbortRef.current = abortController;
+
+    const supportsSteps = selectedModel?.features?.supports_steps !== false;
+    const supportsGuidance = selectedModel?.features?.supports_guidance === true;
+    const supportsNeg = selectedModel?.features?.supports_negative_prompt !== false;
+    const chosenModel = selectedModelSlug || DEFAULT_MODEL_SLUG;
+    const durationS = Number((frames / Math.max(1, fps)).toFixed(2));
 
     try {
-      const rawFiles = items.map((i) => i.file);
-      const filesToUpload = isServerlessRuntime
-        ? await prepareImagesForServerless(rawFiles)
-        : rawFiles;
+      if (!isServerlessRuntime) {
+        const rawFiles = items.map((i) => i.file);
+        const sceneSettings = items.map((i) => ({
+          preset: i.preset || undefined,
+          custom_prompt: i.customPrompt.trim() || undefined,
+        }));
+        const res = await createJob(rawFiles, {
+          provider: 'deapi',
+          model: chosenModel,
+          aspectRatio,
+          width: computedResolution.width,
+          height: computedResolution.height,
+          durationS,
+          frames,
+          fps,
+          steps: supportsSteps ? steps : undefined,
+          guidance: supportsGuidance ? guidance : undefined,
+          negativePrompt: supportsNeg ? negativePrompt : undefined,
+          preset: globalPreset,
+          customPrompt: globalCustomPrompt.trim() || undefined,
+          sceneSettings,
+        });
+        onJobStarted(res.job_id);
+        return;
+      }
 
-      const sceneSettings = items.map((i) => ({
-        preset: i.preset || undefined,
-        custom_prompt: i.customPrompt.trim() || undefined,
-      }));
+      // Serverless per-scene submission: keeps every payload small and handles DeAPI per-minute 429 cooldowns gracefully
+      const collectedClips: Array<{ r: string; p?: string; n: string }> = [];
+      let actualModelUsed = chosenModel;
+      let resolvedDimensions = computedResolution;
+      let resolvedFrames = frames;
+      let resolvedFps = fps;
 
-      const isDeapi = selectedProvider === 'deapi';
-      const supportsSteps = selectedModel?.features?.supports_steps !== false;
-      const supportsGuidance = selectedModel?.features?.supports_guidance === true;
-      const supportsNeg = selectedModel?.features?.supports_negative_prompt !== false;
+      for (let idx = 0; idx < items.length; idx += 1) {
+        const item = items[idx];
+        const [preparedFile] = await prepareImagesForServerless([item.file]);
+        const scenePreset = (item.preset || globalPreset).trim();
+        const sceneCustom = item.customPrompt.trim() || globalCustomPrompt.trim() || undefined;
 
-      const res = await createJob(filesToUpload, {
-        provider: selectedProvider,
-        model: isDeapi && selectedModelSlug ? selectedModelSlug : undefined,
-        aspectRatio: isDeapi ? aspectRatio : undefined,
-        width: isDeapi ? computedResolution.width : undefined,
-        height: isDeapi ? computedResolution.height : undefined,
-        durationS: isDeapi ? Number((frames / Math.max(1, fps)).toFixed(2)) : ffmpegDurationS,
-        frames: isDeapi ? frames : undefined,
-        fps: isDeapi ? fps : undefined,
-        steps: isDeapi && supportsSteps ? steps : undefined,
-        guidance: isDeapi && supportsGuidance ? guidance : undefined,
-        negativePrompt: isDeapi && supportsNeg ? negativePrompt : undefined,
-        preset: globalPreset,
-        customPrompt: globalCustomPrompt.trim() || undefined,
-        sceneSettings,
+        if (idx > 0) {
+          setSubmissionProgress({
+            sceneIndex: idx,
+            totalScenes: items.length,
+            phase: 'submitting',
+            cooldownSec: 0,
+            message: `Preparing Scene ${idx + 1} of ${items.length} for DeAPI...`,
+          });
+          await sleepWithAbort(1500, abortController.signal);
+        }
+
+        let clipResp = null;
+        const maxCooldownCycles = 6;
+
+        for (let attempt = 0; attempt <= maxCooldownCycles; attempt += 1) {
+          if (abortController.signal.aborted) {
+            throw new DOMException('Submission cancelled.', 'AbortError');
+          }
+          setSubmissionProgress({
+            sceneIndex: idx,
+            totalScenes: items.length,
+            phase: 'submitting',
+            cooldownSec: 0,
+            message: `Submitting Scene ${idx + 1} of ${items.length} to DeAPI AI...`,
+          });
+
+          try {
+            clipResp = await submitClipToServerless(
+              preparedFile,
+              idx,
+              items.length,
+              {
+                model: actualModelUsed,
+                aspectRatio,
+                width: computedResolution.width,
+                height: computedResolution.height,
+                durationS,
+                frames,
+                fps,
+                steps: supportsSteps ? steps : undefined,
+                guidance: supportsGuidance ? guidance : undefined,
+                negativePrompt: supportsNeg ? negativePrompt : undefined,
+                preset: scenePreset,
+                customPrompt: sceneCustom,
+              },
+              abortController.signal
+            );
+            break;
+          } catch (err: unknown) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              throw err;
+            }
+            if (
+              err instanceof StructuredApiError &&
+              err.status === 429 &&
+              err.retryable &&
+              attempt < maxCooldownCycles
+            ) {
+              const waitSec = Math.max(2, (err.retryAfter ?? 15) + 1);
+              for (let remaining = waitSec; remaining > 0; remaining -= 1) {
+                setSubmissionProgress({
+                  sceneIndex: idx,
+                  totalScenes: items.length,
+                  phase: 'cooldown',
+                  cooldownSec: remaining,
+                  message: `DeAPI minute rate-limit window active (${idx} of ${items.length} queued). Automatically submitting Scene ${idx + 1} in ${remaining}s...`,
+                });
+                await sleepWithAbort(1000, abortController.signal);
+              }
+              continue;
+            }
+            throw err;
+          }
+        }
+
+        if (!clipResp) {
+          throw new Error(`Unable to submit Scene ${idx + 1} after rate-limit cooldown retries.`);
+        }
+
+        actualModelUsed = clipResp.model_used || actualModelUsed;
+        resolvedDimensions = {
+          width: clipResp.resolved.width,
+          height: clipResp.resolved.height,
+        };
+        resolvedFrames = clipResp.resolved.frames;
+        resolvedFps = clipResp.resolved.fps;
+
+        collectedClips.push({
+          r: clipResp.request_id,
+          p: clipResp.preset,
+          n: clipResp.filename,
+        });
+      }
+
+      setSubmissionProgress({
+        sceneIndex: items.length - 1,
+        totalScenes: items.length,
+        phase: 'finalizing',
+        cooldownSec: 0,
+        message: 'All scenes queued on DeAPI! Opening live generation tracker...',
       });
-      onJobStarted(res.job_id);
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to start video generation.');
+
+      const finalized = await finalizeServerlessJob({
+        model: actualModelUsed,
+        settings: {
+          aspect_ratio: aspectRatio,
+          width: resolvedDimensions.width,
+          height: resolvedDimensions.height,
+          frames: resolvedFrames,
+          fps: resolvedFps,
+          preset: globalPreset,
+        },
+        clips: collectedClips,
+      });
+      onJobStarted(finalized.job_id);
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setErrorMsg('Walkthrough submission cancelled.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to start video generation.');
+      }
       setIsSubmitting(false);
+      setSubmissionProgress(null);
+    } finally {
+      if (submitAbortRef.current === abortController) {
+        submitAbortRef.current = null;
+      }
     }
   };
 
@@ -516,7 +689,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         </h1>
         <p className="text-slate-600 max-w-2xl mx-auto text-sm sm:text-base">
           Upload property photos, sequence rooms, choose architectural camera motions powered by DeAPI
-          image-to-video, and export a cohesive 1080p MP4 walkthrough.
+          image-to-video, and export your walkthrough scenes.
         </p>
       </div>
 
@@ -531,6 +704,34 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
             className="text-red-500 hover:text-red-700 text-xs font-semibold uppercase"
           >
             Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Live Submission / Cooldown Progress Banner */}
+      {submissionProgress && (
+        <div
+          className={`border-l-4 p-4 rounded-md flex items-center justify-between gap-3 ${
+            submissionProgress.phase === 'cooldown'
+              ? 'bg-amber-50 border-amber-500 text-amber-900'
+              : 'bg-blue-50 border-blue-500 text-blue-900'
+          }`}
+        >
+          <div className="flex items-center gap-3 text-sm font-medium">
+            {submissionProgress.phase === 'cooldown' ? (
+              <Clock className="w-5 h-5 text-amber-600 flex-shrink-0" />
+            ) : (
+              <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin flex-shrink-0" />
+            )}
+            <span>{submissionProgress.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleCancelSubmit}
+            className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded border border-current/25 hover:bg-black/5"
+          >
+            <X className="w-3.5 h-3.5" />
+            Cancel
           </button>
         </div>
       )}
@@ -723,25 +924,23 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         )}
       </section>
 
-      {/* STEP 2: Engine & Model Configuration */}
+      {/* STEP 2: DeAPI AI Engine & Generation Settings */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-6">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-bold inline-flex items-center justify-center">
               2
             </span>
-            Engine & Generation Settings
+            DeAPI AI Engine & Generation Settings
           </h2>
-          {selectedProvider === 'deapi' && (
-            <button
-              type="button"
-              onClick={() => loadModels(true)}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Refresh DeAPI Models
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void loadModels(true)}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Refresh DeAPI Models
+          </button>
         </div>
 
         {providersError && (
@@ -751,254 +950,198 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
           </div>
         )}
 
-        {/* Provider Toggle */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {providers.map((p) => {
-            const active = selectedProvider === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setSelectedProvider(p.id)}
-                className={`text-left p-4 rounded-xl border transition ${
-                  active
-                    ? 'border-blue-600 bg-blue-50/50 ring-2 ring-blue-500/20'
-                    : 'border-slate-200 hover:border-slate-300 bg-white'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-sm text-slate-900 flex items-center gap-2">
-                    <Cpu className="w-4 h-4 text-blue-600" />
-                    {p.name}
-                  </span>
-                  <span
-                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                      p.offline
-                        ? p.is_available
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : 'bg-slate-100 text-slate-600'
-                        : p.is_available
-                        ? 'bg-blue-100 text-blue-700'
-                        : 'bg-amber-100 text-amber-800'
-                    }`}
-                  >
-                    {p.offline
-                      ? p.is_available
-                        ? 'Offline • Ready'
-                        : 'Unavailable'
-                      : p.is_available
-                      ? 'API Ready'
-                      : 'Key Required'}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-1.5">{p.description}</p>
-              </button>
-            );
-          })}
+        {/* Active DeAPI Engine Card */}
+        <div className="p-4 rounded-xl border border-blue-600 bg-blue-50/40 flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-blue-600" />
+              {deapiProvider?.name || 'DeAPI AI (Image-to-Video)'}
+            </div>
+            <p className="text-xs text-slate-600">
+              {deapiProvider?.description ||
+                'Realistic AI property walkthrough generation via DeAPI v2 (/api/v2/videos/animations).'}
+            </p>
+          </div>
+          <span
+            className={`text-[11px] font-semibold px-2.5 py-1 rounded-full flex-shrink-0 ${
+              isProviderReady ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-800'
+            }`}
+          >
+            {isProviderReady ? 'API Connected' : 'Key Required'}
+          </span>
         </div>
 
-        {!isProviderReady && selectedProviderMeta && (
+        {!isProviderReady && (
           <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
             <div>
-              {selectedProvider === 'deapi' ? (
-                <>
-                  <strong>DEAPI_API_KEY is not configured on the server.</strong> Add{' '}
-                  <code className="bg-amber-100 px-1 py-0.5 rounded">DEAPI_API_KEY</code> to your server
-                  environment variables to enable live DeAPI video generation.
-                </>
-              ) : (
-                <>
-                  <strong>Offline FFmpeg is unavailable in serverless runtime.</strong> Use{' '}
-                  <strong>DeAPI AI</strong> or configure <code className="bg-amber-100 px-1 py-0.5 rounded">VITE_API_URL</code>{' '}
-                  to point to a Docker/FastAPI FFmpeg worker.
-                </>
-              )}
+              <strong>DEAPI_API_KEY is not configured on the server.</strong> Add{' '}
+              <code className="bg-amber-100 px-1 py-0.5 rounded">DEAPI_API_KEY</code> to your Vercel
+              environment variables to generate walkthrough videos.
             </div>
           </div>
         )}
 
         {/* Dynamic DeAPI Model Parameters */}
-        {selectedProvider === 'deapi' ? (
-          <div className="space-y-5 border-t border-slate-100 pt-5">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Model Selector */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between">
-                  <span>DeAPI Video Model</span>
-                  <span className="text-[11px] font-medium normal-case text-slate-500">
-                    {modelsIsLive ? 'Live API Catalog' : 'Disconnected'}
-                  </span>
-                </label>
-                <select
-                  value={selectedModelSlug}
-                  disabled={models.length === 0}
-                  onChange={(e) => setSelectedModelSlug(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  {models.length === 0 ? (
-                    <option value="">No live DeAPI models loaded</option>
-                  ) : (
-                    models.map((m) => (
-                      <option key={m.slug} value={m.slug}>
-                        {m.name} ({m.slug})
-                      </option>
-                    ))
-                  )}
-                </select>
-                {modelsError && (
-                  <p className="text-[11px] text-red-700 font-medium">{modelsError}</p>
-                )}
-              </div>
-
-              {/* Aspect Ratio / Computed Model Resolution */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between">
-                  <span>Aspect Ratio & Canvas</span>
-                  <span className="text-[11px] font-mono font-semibold text-blue-600">
-                    {computedResolution.width}×{computedResolution.height}px
-                  </span>
-                </label>
-                <select
-                  value={aspectRatio}
-                  onChange={(e) => setAspectRatio(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  {ASPECT_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
+        <div className="space-y-5 border-t border-slate-100 pt-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Model Selector */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between">
+                <span>DeAPI Video Model</span>
+                <span className="text-[11px] font-medium normal-case text-slate-500">
+                  {modelsIsLive ? 'Live API Catalog' : isProviderReady ? 'Default Model Ready' : 'Disconnected'}
+                </span>
+              </label>
+              <select
+                value={selectedModelSlug}
+                disabled={models.length === 0 && !isProviderReady}
+                onChange={(e) => setSelectedModelSlug(e.target.value)}
+                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                {models.length === 0 ? (
+                  <option value={DEFAULT_MODEL_SLUG}>
+                    {isProviderReady ? `${DEFAULT_MODEL_SLUG} (Default)` : 'No live DeAPI models loaded'}
+                  </option>
+                ) : (
+                  models.map((m) => (
+                    <option key={m.slug} value={m.slug}>
+                      {m.name} ({m.slug})
                     </option>
-                  ))}
-                </select>
+                  ))
+                )}
+              </select>
+              {modelsError && (
+                <p className="text-[11px] text-amber-700 font-medium">{modelsError}</p>
+              )}
+            </div>
+
+            {/* Aspect Ratio / Computed Model Resolution */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between">
+                <span>Aspect Ratio & Canvas</span>
+                <span className="text-[11px] font-mono font-semibold text-blue-600">
+                  {computedResolution.width}×{computedResolution.height}px
+                </span>
+              </label>
+              <select
+                value={aspectRatio}
+                onChange={(e) => setAspectRatio(e.target.value)}
+                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                {ASPECT_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+            {/* Frames / Duration */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
+                <span>Clip Length ({frames} frames)</span>
+                <span className="font-mono text-blue-600">
+                  {(frames / Math.max(1, fps)).toFixed(1)}s
+                </span>
+              </label>
+              <input
+                type="range"
+                min={minFrames}
+                max={maxFrames}
+                step={1}
+                value={frames}
+                onChange={(e) => setFrames(Number(e.target.value))}
+                className="w-full accent-blue-600"
+              />
+              <div className="flex justify-between text-[11px] text-slate-400">
+                <span>{minFrames}f</span>
+                <span>{maxFrames}f</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-              {/* Frames / Duration */}
+            {/* FPS */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
+                <span>Frame Rate (FPS)</span>
+                <span className="font-mono text-slate-800">{fps} fps</span>
+              </label>
+              {minFps === maxFps ? (
+                <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
+                  Fixed by model: <strong>{minFps} FPS</strong>
+                </div>
+              ) : (
+                <input
+                  type="range"
+                  min={minFps}
+                  max={maxFps}
+                  step={1}
+                  value={fps}
+                  onChange={(e) => setFps(Number(e.target.value))}
+                  className="w-full accent-blue-600"
+                />
+              )}
+            </div>
+
+            {/* Steps (only when model supports steps) */}
+            {supportsSteps && (
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                  <span>Clip Length ({frames} frames)</span>
-                  <span className="font-mono text-blue-600">
-                    {(frames / Math.max(1, fps)).toFixed(1)}s
-                  </span>
+                  <span>Inference Steps</span>
+                  <span className="font-mono text-slate-800">{steps}</span>
                 </label>
                 <input
                   type="range"
-                  min={minFrames}
-                  max={maxFrames}
+                  min={minSteps}
+                  max={maxSteps}
                   step={1}
-                  value={frames}
-                  onChange={(e) => setFrames(Number(e.target.value))}
+                  value={steps}
+                  onChange={(e) => setSteps(Number(e.target.value))}
                   className="w-full accent-blue-600"
                 />
                 <div className="flex justify-between text-[11px] text-slate-400">
-                  <span>{minFrames}f</span>
-                  <span>{maxFrames}f</span>
+                  <span>Fast ({minSteps})</span>
+                  <span>High Detail ({maxSteps})</span>
                 </div>
               </div>
+            )}
 
-              {/* FPS */}
+            {/* Guidance (only when model declares supports_guidance: true) */}
+            {supportsGuidance && (
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                  <span>Frame Rate (FPS)</span>
-                  <span className="font-mono text-slate-800">{fps} fps</span>
-                </label>
-                {minFps === maxFps ? (
-                  <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
-                    Fixed by model: <strong>{minFps} FPS</strong>
-                  </div>
-                ) : (
-                  <input
-                    type="range"
-                    min={minFps}
-                    max={maxFps}
-                    step={1}
-                    value={fps}
-                    onChange={(e) => setFps(Number(e.target.value))}
-                    className="w-full accent-blue-600"
-                  />
-                )}
-              </div>
-
-              {/* Steps (only when model supports steps) */}
-              {supportsSteps && (
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                    <span>Inference Steps</span>
-                    <span className="font-mono text-slate-800">{steps}</span>
-                  </label>
-                  <input
-                    type="range"
-                    min={minSteps}
-                    max={maxSteps}
-                    step={1}
-                    value={steps}
-                    onChange={(e) => setSteps(Number(e.target.value))}
-                    className="w-full accent-blue-600"
-                  />
-                  <div className="flex justify-between text-[11px] text-slate-400">
-                    <span>Fast ({minSteps})</span>
-                    <span>High Detail ({maxSteps})</span>
-                  </div>
-                </div>
-              )}
-
-              {/* Guidance (only when model declares supports_guidance: true) */}
-              {supportsGuidance && (
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                    <span>Guidance Scale</span>
-                    <span className="font-mono text-slate-800">{guidance}</span>
-                  </label>
-                  <input
-                    type="range"
-                    min={selectedModel?.limits?.min_guidance ?? 1}
-                    max={selectedModel?.limits?.max_guidance ?? 20}
-                    step={0.5}
-                    value={guidance}
-                    onChange={(e) => setGuidance(Number(e.target.value))}
-                    className="w-full accent-blue-600"
-                  />
-                </div>
-              )}
-            </div>
-
-            {supportsNegative && (
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">
-                  Negative Prompt (Architectural Artifacts Protection)
+                  <span>Guidance Scale</span>
+                  <span className="font-mono text-slate-800">{guidance}</span>
                 </label>
                 <input
-                  type="text"
-                  value={negativePrompt}
-                  onChange={(e) => setNegativePrompt(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  type="range"
+                  min={selectedModel?.limits?.min_guidance ?? 1}
+                  max={selectedModel?.limits?.max_guidance ?? 20}
+                  step={0.5}
+                  value={guidance}
+                  onChange={(e) => setGuidance(Number(e.target.value))}
+                  className="w-full accent-blue-600"
                 />
               </div>
             )}
           </div>
-        ) : (
-          <div className="border-t border-slate-100 pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                <Sliders className="w-3.5 h-3.5 text-blue-600" />
-                Clip Duration per Photo ({ffmpegDurationS.toFixed(1)}s)
-              </div>
-              <p className="text-xs text-slate-500">
-                Renders crisp 1920×1080 30fps H.264 locally with smooth Ken Burns camera motion.
-              </p>
+
+          {supportsNegative && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700">
+                Negative Prompt (Architectural Artifacts Protection)
+              </label>
+              <input
+                type="text"
+                value={negativePrompt}
+                onChange={(e) => setNegativePrompt(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
             </div>
-            <input
-              type="range"
-              min={2.0}
-              max={6.0}
-              step={0.5}
-              value={ffmpegDurationS}
-              onChange={(e) => setFfmpegDurationS(Number(e.target.value))}
-              className="w-full sm:w-48 accent-blue-600"
-            />
-          </div>
-        )}
+          )}
+        </div>
       </section>
 
       {/* STEP 3: Real Estate Motion Presets & Prompt Editor */}
@@ -1011,7 +1154,8 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
             Real Estate Camera Motion & Prompt Direction
           </h2>
           <span className="text-xs text-slate-500 flex items-center gap-1">
-            <Compass className="w-3.5 h-3.5 text-blue-600" />8 Architectural Presets
+            <Compass className="w-3.5 h-3.5 text-blue-600" />
+            {presets.length || 10} Architectural Presets
           </span>
         </div>
 
@@ -1057,23 +1201,25 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-xs text-slate-500 flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>
-              {isMultiClipStitching
-                ? 'Crossfade transitions (0.65s) • 1080p 30fps H.264 FastStart MP4'
-                : 'Live DeAPI v2 Scene Generation • Sequential MP4 Playback & Downloads'}
-            </span>
+            <span>Live DeAPI v2 Scene Generation • Sequential MP4 Playback & Downloads</span>
           </div>
 
           <button
             type="button"
             disabled={items.length === 0 || isSubmitting || !isProviderReady}
-            onClick={handleSubmit}
+            onClick={() => void handleSubmit()}
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-bold px-8 py-3 rounded-lg shadow-sm transition"
           >
             {isSubmitting ? (
               <>
                 <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                <span>Submitting Walkthrough...</span>
+                <span>
+                  {submissionProgress?.phase === 'cooldown'
+                    ? `Resuming in ${submissionProgress.cooldownSec}s...`
+                    : submissionProgress
+                    ? `Submitting ${submissionProgress.sceneIndex + 1}/${submissionProgress.totalScenes}...`
+                    : 'Submitting Walkthrough...'}
+                </span>
               </>
             ) : (
               <>

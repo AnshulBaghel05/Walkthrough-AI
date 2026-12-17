@@ -125,6 +125,21 @@ export interface ClipDetail {
   remote_result_url?: string | null;
 }
 
+export type GenerationMode = 'ai' | 'offline';
+
+export interface UnifiedVideoMetadata {
+  generationMode: GenerationMode;
+  engineLabel: string;
+  format: 'mp4' | 'webm';
+  mimeType?: string;
+  duration: number;
+  resolution: string;
+  fps?: number;
+  codec?: string;
+  processingTimeMs?: number;
+  isAiGenerated: boolean;
+}
+
 export interface JobDetail {
   id: string;
   jobId?: string;
@@ -141,6 +156,7 @@ export interface JobDetail {
   created_at: string;
   images: ImageDetail[];
   per_clip_progress: ClipDetail[];
+  generation_meta?: UnifiedVideoMetadata;
 }
 
 export interface JobCreateResponse {
@@ -195,6 +211,33 @@ export function resolveClipUrl(rawUrl: string): string {
   return getUrl(rawUrl);
 }
 
+export class StructuredApiError extends Error {
+  status: number;
+  code: string | null;
+  retryable: boolean;
+  retryAfter: number | null;
+  rateLimitType: string | null;
+
+  constructor(
+    message: string,
+    opts: {
+      status: number;
+      code?: string | null;
+      retryable?: boolean;
+      retryAfter?: number | null;
+      rateLimitType?: string | null;
+    }
+  ) {
+    super(message);
+    this.name = 'StructuredApiError';
+    this.status = opts.status;
+    this.code = opts.code ?? null;
+    this.retryable = Boolean(opts.retryable);
+    this.retryAfter = opts.retryAfter ?? null;
+    this.rateLimitType = opts.rateLimitType ?? null;
+  }
+}
+
 async function requestFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(input, init);
@@ -205,33 +248,70 @@ async function requestFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   }
 }
 
-async function extractErrorMessage(res: Response, fallbackPrefix: string): Promise<string> {
+async function buildStructuredApiError(res: Response, fallbackPrefix: string): Promise<StructuredApiError> {
   let errMessage = `${fallbackPrefix}: HTTP ${res.status}`;
-  const rawText = await res.text().catch(() => '');
-  if (!rawText) return errMessage;
+  let code: string | null = null;
+  let retryable = false;
+  let retryAfter: number | null = null;
+  let rateLimitType: string | null = null;
 
-  try {
-    const data = JSON.parse(rawText);
-    if (data && typeof data === 'object') {
-      if (data.detail && typeof data.detail === 'object' && Array.isArray(data.detail.errors)) {
-        errMessage = data.detail.errors
-          .map((e: { file: string; reason: string }) => `${e.file}: ${e.reason}`)
-          .join('; ');
-      } else if (data.detail) {
-        errMessage = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
-      } else if (typeof data.error === 'string' && data.error) {
-        errMessage = data.error;
-      } else if (typeof data.message === 'string' && data.message) {
-        errMessage = data.message;
+  const hdrRetry = res.headers.get('Retry-After');
+  if (hdrRetry && /^\d+(\.\d+)?$/.test(hdrRetry.trim())) {
+    retryAfter = Math.max(1, Math.ceil(Number(hdrRetry.trim())));
+  }
+
+  const rawText = await res.text().catch(() => '');
+  if (rawText) {
+    try {
+      const data = JSON.parse(rawText);
+      if (data && typeof data === 'object') {
+        if (typeof data.code === 'string') code = data.code;
+        if (typeof data.retryable === 'boolean') retryable = data.retryable;
+        if (typeof data.retry_after === 'number' && Number.isFinite(data.retry_after)) {
+          retryAfter = Math.max(1, Math.ceil(data.retry_after));
+        }
+        if (typeof data.rate_limit_type === 'string') rateLimitType = data.rate_limit_type;
+
+        if (data.detail && typeof data.detail === 'object' && Array.isArray(data.detail.errors)) {
+          errMessage = data.detail.errors
+            .map((e: { file: string; reason: string }) => `${e.file}: ${e.reason}`)
+            .join('; ');
+        } else if (data.detail) {
+          errMessage = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+        } else if (typeof data.error === 'string' && data.error) {
+          errMessage = data.error;
+        } else if (typeof data.message === 'string' && data.message) {
+          errMessage = data.message;
+        }
+      }
+    } catch {
+      const stripped = rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      if (stripped) {
+        errMessage = `${fallbackPrefix} (HTTP ${res.status}): ${stripped.slice(0, 180)}`;
       }
     }
-  } catch {
-    const stripped = rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (stripped) {
-      errMessage = `${fallbackPrefix} (HTTP ${res.status}): ${stripped.slice(0, 180)}`;
-    }
   }
-  return errMessage;
+
+  if (res.status === 429 && retryAfter === null) {
+    const m = errMessage.match(/Retry after (\d+)s/i);
+    if (m) retryAfter = Number(m[1]);
+  }
+  if (res.status === 429 && rateLimitType !== 'daily' && rateLimitType !== 'ip-not-allowed') {
+    retryable = true;
+  }
+
+  return new StructuredApiError(errMessage, {
+    status: res.status,
+    code,
+    retryable,
+    retryAfter,
+    rateLimitType,
+  });
+}
+
+async function extractErrorMessage(res: Response, fallbackPrefix: string): Promise<string> {
+  const err = await buildStructuredApiError(res, fallbackPrefix);
+  return err.message;
 }
 
 export async function fetchHealth(): Promise<HealthResponse> {
@@ -395,7 +475,88 @@ export async function createJob(
   });
 
   if (!res.ok) {
-    throw new Error(await extractErrorMessage(res, 'Upload failed'));
+    throw await buildStructuredApiError(res, 'Upload failed');
+  }
+
+  return res.json();
+}
+
+export interface ClipSubmitResponse {
+  request_id: string;
+  model_used: string;
+  preset: string;
+  filename: string;
+  resolved: {
+    width: number;
+    height: number;
+    frames: number;
+    fps: number;
+  };
+}
+
+export async function submitClipToServerless(
+  file: File,
+  sceneIndex: number,
+  totalScenes: number,
+  opts: {
+    model?: string;
+    aspectRatio?: string;
+    width?: number;
+    height?: number;
+    durationS?: number;
+    frames?: number;
+    fps?: number;
+    steps?: number;
+    guidance?: number;
+    negativePrompt?: string;
+    preset?: string;
+    customPrompt?: string;
+  },
+  signal?: AbortSignal
+): Promise<ClipSubmitResponse> {
+  const formData = new FormData();
+  formData.append('files', file);
+  formData.append('scene_index', String(sceneIndex));
+  formData.append('total_scenes', String(totalScenes));
+  if (opts.model) formData.append('model', opts.model);
+  if (opts.aspectRatio) formData.append('aspect_ratio', opts.aspectRatio);
+  if (opts.width != null) formData.append('width', String(opts.width));
+  if (opts.height != null) formData.append('height', String(opts.height));
+  if (opts.durationS != null) formData.append('duration_s', String(opts.durationS));
+  if (opts.frames != null) formData.append('frames', String(opts.frames));
+  if (opts.fps != null) formData.append('fps', String(opts.fps));
+  if (opts.steps != null) formData.append('steps', String(opts.steps));
+  if (opts.guidance != null) formData.append('guidance', String(opts.guidance));
+  if (opts.negativePrompt) formData.append('negative_prompt', opts.negativePrompt);
+  if (opts.preset) formData.append('preset', opts.preset);
+  if (opts.customPrompt) formData.append('custom_prompt', opts.customPrompt);
+
+  const res = await requestFetch(getUrl('/jobs/clip'), {
+    method: 'POST',
+    body: formData,
+    signal,
+  });
+
+  if (!res.ok) {
+    throw await buildStructuredApiError(res, `Scene ${sceneIndex + 1} submission failed`);
+  }
+
+  return res.json();
+}
+
+export async function finalizeServerlessJob(payload: {
+  model: string;
+  settings: Record<string, unknown>;
+  clips: Array<{ r: string; p?: string; n: string }>;
+}): Promise<JobCreateResponse> {
+  const res = await requestFetch(getUrl('/jobs/finalize'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    throw await buildStructuredApiError(res, 'Failed to finalize walkthrough job');
   }
 
   return res.json();
@@ -404,7 +565,7 @@ export async function createJob(
 export async function fetchJob(jobId: string): Promise<JobDetail> {
   const res = await requestFetch(getUrl(`/jobs/${encodeURIComponent(jobId)}`));
   if (!res.ok) {
-    throw new Error(await extractErrorMessage(res, `Failed to fetch job ${jobId}`));
+    throw await buildStructuredApiError(res, `Failed to fetch job ${jobId}`);
   }
   return res.json();
 }

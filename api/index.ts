@@ -78,64 +78,88 @@ export interface MotionPreset {
 
 const REAL_ESTATE_PRESETS: MotionPreset[] = [
   {
-    id: 'cinematic_room_reveal',
-    name: 'Cinematic Room Reveal',
-    description: 'Gentle forward-and-side reveal opening up the full room depth and focal features.',
+    id: 'luxury_room_reveal',
+    name: 'Luxury Room Reveal',
+    description: 'Slow zoom-in with subtle horizontal movement unveiling architectural depth.',
     motion_prompt:
-      'smooth cinematic room reveal gliding gently inward while unveiling architectural sightlines and depth',
+      'smooth cinematic luxury room reveal gliding gently inward with subtle horizontal sweep',
   },
   {
-    id: 'slow_dolly_in',
-    name: 'Slow Dolly In',
-    description: 'Steady linear forward push drawing viewers naturally toward the centerpiece of the room.',
+    id: 'elegant_interior_showcase',
+    name: 'Elegant Interior Showcase',
+    description: 'Gentle zoom-out revealing more of the room layout and composition.',
     motion_prompt:
-      'slow controlled forward Steadicam dolly moving steadily into the space toward the focal area',
+      'elegant interior showcase camera pulling smoothly back to reveal full room proportions and finishes',
   },
   {
-    id: 'smooth_pan',
-    name: 'Smooth Pan',
-    description: 'Graceful horizontal pan sweeping across wide open living spaces, kitchens, or views.',
+    id: 'architectural_focus',
+    name: 'Architectural Focus',
+    description: 'Controlled upward movement emphasizing ceiling lines and structural details.',
     motion_prompt:
-      'silky horizontal panoramic camera pan smoothly sweeping across the breadth of the space',
+      'controlled architectural showcase gliding steadily upward and inward across structural details',
   },
   {
-    id: 'luxury_property_showcase',
-    name: 'Luxury Property Showcase',
-    description: 'Refined editorial glide highlighting natural textures, finishes, and ambient lighting.',
+    id: 'living_room_cinematic',
+    name: 'Living Room Cinematic',
+    description: 'Slow diagonal movement with subtle zoom across seating and sightlines.',
     motion_prompt:
-      'refined luxury property showcase camera glide highlighting architectural finishes, fixtures, and natural light',
+      'slow diagonal Steadicam living room glide with subtle forward zoom and natural lighting',
   },
   {
-    id: 'architectural_walkthrough',
-    name: 'Architectural Walkthrough',
-    description: 'Continuous eye-level tour motion connecting hallways, doorways, and open floor plans.',
+    id: 'kitchen_showcase',
+    name: 'Kitchen Showcase',
+    description: 'Gentle horizontal pan highlighting islands, cabinetry, and countertops.',
     motion_prompt:
-      'continuous eye-level architectural walkthrough tour gliding smoothly through the floor plan',
+      'silky horizontal kitchen pan gliding smoothly across islands, appliances, and cabinetry',
   },
   {
-    id: 'exterior_reveal',
-    name: 'Exterior Reveal',
-    description: 'Elevated, composed curb-appeal approach showcasing facade lines, roofing, and entryway.',
+    id: 'bedroom_showcase',
+    name: 'Bedroom Showcase',
+    description: 'Slow zoom-in with calm, stable framing centered on the primary suite.',
     motion_prompt:
-      'composed exterior real estate reveal approaching the property facade smoothly to showcase architecture and curb appeal',
+      'calm slow forward dolly into primary bedroom preserving balanced natural composition',
   },
   {
-    id: 'garden_landscape_reveal',
-    name: 'Garden & Landscape Reveal',
-    description: 'Breezy, tranquil outdoor glide revealing patios, pools, landscaping, and foliage.',
+    id: 'exterior_property_reveal',
+    name: 'Exterior Property Reveal',
+    description: 'Smooth zoom-out emphasizing the full building facade and curb appeal.',
     motion_prompt:
-      'tranquil outdoor landscape reveal drifting gently across garden greenery, patio seating, and natural surroundings',
+      'composed exterior real estate reveal pulling back smoothly to showcase facade and architecture',
   },
   {
-    id: 'static_cinematic_motion',
-    name: 'Static Cinematic Motion',
-    description: 'Minimal, tripod-like micro-drift with subtle ambient light shimmer and zero geometry shift.',
+    id: 'garden_landscape',
+    name: 'Garden & Landscape',
+    description: 'Gentle pan across outdoor landscaping, patios, pools, and foliage.',
     motion_prompt:
-      'virtually locked-off tripod cinematic framing with subtle atmospheric micro-motion and soft natural light shimmer',
+      'tranquil outdoor garden and landscape pan drifting gently across greenery and patio spaces',
+  },
+  {
+    id: 'static_cinematic',
+    name: 'Static Cinematic',
+    description: 'Minimal tripod-like movement with a very subtle breathing zoom.',
+    motion_prompt:
+      'tripod-stabilized framing with subtle minimal atmospheric zoom and zero geometry drift',
+  },
+  {
+    id: 'custom_movement',
+    name: 'Custom Movement',
+    description: 'User-controlled zoom direction, intensity, pan path, speed, and framing.',
+    motion_prompt:
+      'smooth architectural camera motion following custom configured pan and zoom trajectory',
   },
 ];
 
 const PRESET_MAP = new Map<string, MotionPreset>(REAL_ESTATE_PRESETS.map((p) => [p.id, p]));
+const LEGACY_PRESET_ALIASES: Record<string, string> = {
+  cinematic_room_reveal: 'luxury_room_reveal',
+  luxury_property_showcase: 'luxury_room_reveal',
+  slow_dolly_in: 'bedroom_showcase',
+  smooth_pan: 'kitchen_showcase',
+  architectural_walkthrough: 'architectural_focus',
+  exterior_reveal: 'exterior_property_reveal',
+  garden_landscape_reveal: 'garden_landscape',
+  static_cinematic_motion: 'static_cinematic',
+};
 
 function enhanceRealEstatePrompt(
   presetId: string | undefined,
@@ -143,7 +167,8 @@ function enhanceRealEstatePrompt(
   sceneIndex: number,
   totalScenes: number
 ): string {
-  const preset = presetId ? PRESET_MAP.get(presetId) : undefined;
+  const mappedId = presetId ? LEGACY_PRESET_ALIASES[presetId] || presetId : undefined;
+  const preset = mappedId ? PRESET_MAP.get(mappedId) : undefined;
   const fallbackMotion = REAL_ESTATE_PRESETS[sceneIndex % REAL_ESTATE_PRESETS.length].motion_prompt;
   const motionInstruction = preset ? preset.motion_prompt : fallbackMotion;
 
@@ -311,10 +336,12 @@ async function parseDeapiErrorResponse(resp: globalThis.Response): Promise<Deapi
     const retryAfterHdr = resp.headers.get('Retry-After');
     const resetHdr = resp.headers.get('X-RateLimit-Reset');
     let retryAfter: number | undefined;
-    if (retryAfterHdr && /^\d+$/.test(retryAfterHdr)) {
-      retryAfter = Number(retryAfterHdr);
-    } else if (resetHdr && /^\d+$/.test(resetHdr)) {
-      retryAfter = Math.max(1, Number(resetHdr) - Math.floor(Date.now() / 1000));
+    if (retryAfterHdr && /^\d+(\.\d+)?$/.test(retryAfterHdr.trim())) {
+      retryAfter = Math.max(1, Math.ceil(Number(retryAfterHdr.trim())));
+    } else if (typeof payload.retry_after === 'number' && Number.isFinite(payload.retry_after)) {
+      retryAfter = Math.max(1, Math.ceil(payload.retry_after));
+    } else if (resetHdr && /^\d+$/.test(resetHdr.trim())) {
+      retryAfter = Math.max(1, Number(resetHdr.trim()) - Math.floor(Date.now() / 1000));
     }
     const retryable = rlType !== 'daily' && rlType !== 'ip-not-allowed';
     const msg =
@@ -338,6 +365,19 @@ async function parseDeapiErrorResponse(resp: globalThis.Response): Promise<Deapi
       : `DeAPI unexpected error (HTTP ${statusCode}): ${message}`,
     { statusCode, errorCode, retryable: statusCode >= 500 }
   );
+}
+
+function sendDeapiHttpError(res: Response, err: DeapiHttpError): void {
+  if (err.statusCode === 429 && err.retryAfter) {
+    res.setHeader('Retry-After', String(err.retryAfter));
+  }
+  res.status(err.statusCode).json({
+    detail: err.message,
+    code: err.errorCode || null,
+    retryable: err.retryable,
+    rate_limit_type: err.rateLimitType || null,
+    retry_after: err.retryAfter ?? null,
+  });
 }
 
 async function fetchLiveDeapiModels(forceRefresh = false): Promise<DeapiModelSpec[]> {
@@ -817,9 +857,15 @@ async function submitDeapiAnimation(params: {
       continue;
     }
     if (err.statusCode === 429 && err.retryable && attempts < 3) {
-      const waitMs = Math.min(4000, Math.max(500, (err.retryAfter || 2) * 1000));
-      await new Promise((r) => setTimeout(r, waitMs));
-      continue;
+      const retrySec = err.retryAfter ?? 3;
+      // If wait is short (<= 12s), absorb it inside the serverless invocation;
+      // otherwise surface structured 429 immediately so the client waits cleanly without timing out.
+      if (retrySec <= 12) {
+        const waitMs = Math.min(12500, Math.max(800, retrySec * 1000 + 350));
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      throw err;
     }
     if (err.statusCode >= 500 && attempts < 2) {
       await new Promise((r) => setTimeout(r, 1000));
@@ -1059,13 +1105,6 @@ apiRouter.get('/providers', (_req: Request, res: Response) => {
         is_available: deapiReady,
         offline: false,
       },
-      {
-        id: 'ffmpeg',
-        name: 'Ken Burns (Offline FFmpeg)',
-        description: 'Requires local or Docker FFmpeg backend (unavailable in Vercel Serverless).',
-        is_available: false,
-        offline: true,
-      },
     ],
   });
 });
@@ -1077,6 +1116,9 @@ apiRouter.get('/models', async (req: Request, res: Response) => {
 
   try {
     const models = await fetchLiveDeapiModels(forceRefresh);
+    if (!forceRefresh) {
+      res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    }
     res.status(200).json({
       is_live: true,
       source: 'live',
@@ -1087,6 +1129,9 @@ apiRouter.get('/models', async (req: Request, res: Response) => {
     });
   } catch (err: unknown) {
     if (err instanceof DeapiHttpError) {
+      if (err.statusCode === 429 && err.retryAfter) {
+        res.setHeader('Retry-After', String(err.retryAfter));
+      }
       res.status(err.statusCode).json({
         is_live: false,
         source: deapiConfigured ? 'error' : 'unconfigured',
@@ -1127,7 +1172,94 @@ function parseOptionalFloat(val: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-apiRouter.post('/jobs', (req: Request, res: Response, next: NextFunction) => {
+async function resolveModelSpecSafe(
+  chosenModelSlug: string,
+  hasClientResolvedParams: boolean
+): Promise<DeapiModelSpec | undefined> {
+  // Reuse warm cache if available; avoid burning an extra DeAPI RPM call when the frontend already sent resolved params
+  const apiKey = getDeapiApiKey();
+  const baseUrl = getDeapiBaseUrl();
+  const keyHash = hashCacheKey(baseUrl, apiKey);
+  if (cachedModels && cachedModels.keyHash === keyHash && Date.now() < cachedModels.expiresAt) {
+    return cachedModels.models.find((m) => m.slug === chosenModelSlug);
+  }
+  if (hasClientResolvedParams) {
+    return undefined;
+  }
+  try {
+    const liveModels = await fetchLiveDeapiModels(false);
+    return liveModels.find((m) => m.slug === chosenModelSlug);
+  } catch (err: unknown) {
+    // Only fail fast on auth/forbidden errors; if /models hits 429 or transient 5xx, proceed with safe defaults
+    if (err instanceof DeapiHttpError && (err.statusCode === 401 || err.statusCode === 403)) {
+      throw err;
+    }
+    return undefined;
+  }
+}
+
+function validateInspectedImages(files: Express.Multer.File[]): {
+  inspected: Array<{ file: Express.Multer.File; mime: string; filename: string }>;
+  validationErrors: Array<{ file: string; reason: string }>;
+} {
+  const inspected: Array<{ file: Express.Multer.File; mime: string; filename: string }> = [];
+  const validationErrors: Array<{ file: string; reason: string }> = [];
+
+  for (const file of files) {
+    const name = file.originalname || 'photo.jpg';
+    if (!file.buffer || file.buffer.length === 0) {
+      validationErrors.push({ file: name, reason: 'Empty file uploaded.' });
+      continue;
+    }
+    if (file.buffer.length > DEAPI_MAX_IMAGE_BYTES) {
+      validationErrors.push({
+        file: name,
+        reason: `File exceeds DeAPI maximum size of 10 MB.`,
+      });
+      continue;
+    }
+    const meta = inspectUploadedImage(file.buffer);
+    if (!meta) {
+      validationErrors.push({
+        file: name,
+        reason: 'Unsupported or corrupted image format. Upload JPEG, PNG, WebP, GIF, or BMP.',
+      });
+      continue;
+    }
+    if (
+      meta.width !== undefined &&
+      meta.height !== undefined &&
+      (meta.width < DEAPI_MIN_IMAGE_PX || meta.height < DEAPI_MIN_IMAGE_PX)
+    ) {
+      validationErrors.push({
+        file: name,
+        reason: `Image dimensions ${meta.width}x${meta.height}px are below DeAPI minimum (${DEAPI_MIN_IMAGE_PX}px).`,
+      });
+      continue;
+    }
+    if (
+      meta.width !== undefined &&
+      meta.height !== undefined &&
+      (meta.width > DEAPI_MAX_IMAGE_PX || meta.height > DEAPI_MAX_IMAGE_PX)
+    ) {
+      validationErrors.push({
+        file: name,
+        reason: `Image dimensions ${meta.width}x${meta.height}px exceed DeAPI maximum (${DEAPI_MAX_IMAGE_PX}px).`,
+      });
+      continue;
+    }
+    const baseName = name.replace(/\.[^.]+$/, '') || 'scene';
+    inspected.push({
+      file,
+      mime: meta.mime,
+      filename: `${baseName}${meta.ext}`,
+    });
+  }
+
+  return { inspected, validationErrors };
+}
+
+function multerUploadMiddleware(req: Request, res: Response, next: NextFunction) {
   upload.array('files', MAX_IMAGES)(req, res, (err: unknown) => {
     if (err instanceof MulterError) {
       const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 422;
@@ -1145,7 +1277,155 @@ apiRouter.post('/jobs', (req: Request, res: Response, next: NextFunction) => {
     }
     next();
   });
-}, async (req: Request, res: Response) => {
+}
+
+// Single-scene serverless submission endpoint (prevents 4.5 MB multi-photo body overflow & enables per-clip 429 cooldowns)
+apiRouter.post('/jobs/clip', multerUploadMiddleware, async (req: Request, res: Response) => {
+  try {
+    const files = (req.files as Express.Multer.File[] | undefined) || [];
+    if (files.length === 0) {
+      res.status(422).json({
+        detail: {
+          message: 'No file uploaded',
+          errors: [{ file: 'files', reason: 'A scene image file is required.' }],
+        },
+      });
+      return;
+    }
+
+    if (!getDeapiApiKey()) {
+      res.status(503).json({
+        detail:
+          'DEAPI_API_KEY is not configured on the server. Add DEAPI_API_KEY in Vercel Environment Variables to generate walkthrough videos.',
+      });
+      return;
+    }
+
+    const { inspected, validationErrors } = validateInspectedImages([files[0]]);
+    if (validationErrors.length > 0) {
+      res.status(422).json({
+        detail: {
+          message: 'Image validation failed',
+          errors: validationErrors,
+        },
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, string | undefined>;
+    const chosenModelSlug = (body.model || getDefaultModel()).trim();
+    const hasClientResolved = Boolean(body.width && body.height && body.frames && body.fps);
+    const modelSpec = await resolveModelSpecSafe(chosenModelSlug, hasClientResolved);
+
+    const resolvedParams = resolveAnimationParams(modelSpec, chosenModelSlug, {
+      width: parseOptionalInt(body.width),
+      height: parseOptionalInt(body.height),
+      aspectRatio: body.aspect_ratio,
+      durationS: parseOptionalFloat(body.duration_s),
+      frames: parseOptionalInt(body.frames),
+      fps: parseOptionalInt(body.fps),
+      steps: parseOptionalInt(body.steps),
+      guidance: parseOptionalFloat(body.guidance),
+      negativePrompt: body.negative_prompt,
+    });
+
+    const sceneIndex = Math.max(0, parseOptionalInt(body.scene_index) ?? 0);
+    const totalScenes = Math.max(1, parseOptionalInt(body.total_scenes) ?? 1);
+    const scenePreset = (body.preset || 'cinematic_room_reveal').trim();
+    const sceneCustom = body.custom_prompt?.trim() || undefined;
+    const prompt = enhanceRealEstatePrompt(scenePreset, sceneCustom, sceneIndex, totalScenes);
+
+    const item = inspected[0];
+    const submitted = await submitDeapiAnimation({
+      buffer: item.file.buffer,
+      filename: item.filename,
+      mime: item.mime,
+      prompt,
+      resolved: resolvedParams,
+      seed: 42 + sceneIndex,
+    });
+
+    res.status(201).json({
+      request_id: submitted.requestId,
+      model_used: submitted.modelUsed,
+      preset: scenePreset,
+      filename: item.filename.slice(0, 24),
+      resolved: {
+        width: resolvedParams.width,
+        height: resolvedParams.height,
+        frames: resolvedParams.frames,
+        fps: resolvedParams.fps,
+      },
+    });
+  } catch (err: unknown) {
+    if (err instanceof DeapiHttpError) {
+      sendDeapiHttpError(res, err);
+      return;
+    }
+    res.status(502).json({
+      detail: redactSecrets(err instanceof Error ? err.message : 'Failed to submit clip to DeAPI.'),
+    });
+  }
+});
+
+// Mint signed walkthrough job token once all individual scene clips are queued on DeAPI
+apiRouter.post('/jobs/finalize', (req: Request, res: Response) => {
+  try {
+    if (!getDeapiApiKey()) {
+      res.status(503).json({
+        detail:
+          'DEAPI_API_KEY is not configured on the server. Add DEAPI_API_KEY in Vercel Environment Variables to generate walkthrough videos.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      model?: string;
+      settings?: Record<string, unknown>;
+      clips?: Array<{ r?: string; p?: string; n?: string }>;
+    };
+
+    if (!Array.isArray(body.clips) || body.clips.length === 0 || body.clips.length > MAX_IMAGES) {
+      res.status(422).json({ detail: 'At least one submitted DeAPI clip is required to finalize a job.' });
+      return;
+    }
+
+    const normalizedClips: SignedClipEntry[] = body.clips.map((c, idx) => {
+      const reqId = typeof c?.r === 'string' ? c.r.trim() : '';
+      if (!reqId) {
+        throw new DeapiHttpError(`Clip #${idx + 1} is missing a valid DeAPI request_id.`, {
+          statusCode: 422,
+        });
+      }
+      return {
+        r: reqId,
+        p: typeof c.p === 'string' ? c.p.slice(0, 48) : undefined,
+        n: typeof c.n === 'string' && c.n.trim() ? c.n.trim().slice(0, 24) : `scene_${idx + 1}.jpg`,
+      };
+    });
+
+    const tokenPayload: SignedJobPayload = {
+      v: 1,
+      c: new Date().toISOString(),
+      m: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : getDefaultModel(),
+      s: body.settings && typeof body.settings === 'object' ? body.settings : {},
+      k: normalizedClips,
+    };
+
+    const jobId = createSignedJobToken(tokenPayload);
+    res.status(201).json({ job_id: jobId });
+  } catch (err: unknown) {
+    if (err instanceof DeapiHttpError) {
+      sendDeapiHttpError(res, err);
+      return;
+    }
+    res.status(502).json({
+      detail: redactSecrets(err instanceof Error ? err.message : 'Failed to finalize walkthrough job.'),
+    });
+  }
+});
+
+apiRouter.post('/jobs', multerUploadMiddleware, async (req: Request, res: Response) => {
   try {
     const files = (req.files as Express.Multer.File[] | undefined) || [];
     if (files.length === 0) {
@@ -1161,17 +1441,12 @@ apiRouter.post('/jobs', (req: Request, res: Response, next: NextFunction) => {
     const body = (req.body || {}) as Record<string, string | undefined>;
     const provider = (body.provider || 'deapi').trim().toLowerCase();
 
-    if (provider !== 'deapi' && provider !== 'ffmpeg') {
-      res.status(400).json({
-        detail: `Invalid provider '${provider}'. Allowed providers: ['deapi', 'ffmpeg'].`,
-      });
-      return;
-    }
-
-    if (provider === 'ffmpeg') {
+    if (provider !== 'deapi') {
       res.status(400).json({
         detail:
-          'Offline FFmpeg rendering is not available in Vercel Serverless runtime. Select DeAPI AI or connect an external FFmpeg backend via VITE_API_URL.',
+          provider === 'ffmpeg'
+            ? 'FFmpeg is not supported on Vercel Serverless. Walkthrough AI uses DeAPI AI.'
+            : `Invalid provider '${provider}'. Allowed providers: ['deapi'].`,
       });
       return;
     }
@@ -1203,63 +1478,7 @@ apiRouter.post('/jobs', (req: Request, res: Response, next: NextFunction) => {
     }
 
     // Validate all uploaded images before calling DeAPI
-    const inspected: Array<{
-      file: Express.Multer.File;
-      mime: string;
-      filename: string;
-    }> = [];
-    const validationErrors: Array<{ file: string; reason: string }> = [];
-
-    for (const file of files) {
-      const name = file.originalname || 'photo.jpg';
-      if (!file.buffer || file.buffer.length === 0) {
-        validationErrors.push({ file: name, reason: 'Empty file uploaded.' });
-        continue;
-      }
-      if (file.buffer.length > DEAPI_MAX_IMAGE_BYTES) {
-        validationErrors.push({
-          file: name,
-          reason: `File exceeds DeAPI maximum size of 10 MB.`,
-        });
-        continue;
-      }
-      const meta = inspectUploadedImage(file.buffer);
-      if (!meta) {
-        validationErrors.push({
-          file: name,
-          reason: 'Unsupported or corrupted image format. Upload JPEG, PNG, WebP, GIF, or BMP.',
-        });
-        continue;
-      }
-      if (
-        meta.width !== undefined &&
-        meta.height !== undefined &&
-        (meta.width < DEAPI_MIN_IMAGE_PX || meta.height < DEAPI_MIN_IMAGE_PX)
-      ) {
-        validationErrors.push({
-          file: name,
-          reason: `Image dimensions ${meta.width}x${meta.height}px are below DeAPI minimum (${DEAPI_MIN_IMAGE_PX}px).`,
-        });
-        continue;
-      }
-      if (
-        meta.width !== undefined &&
-        meta.height !== undefined &&
-        (meta.width > DEAPI_MAX_IMAGE_PX || meta.height > DEAPI_MAX_IMAGE_PX)
-      ) {
-        validationErrors.push({
-          file: name,
-          reason: `Image dimensions ${meta.width}x${meta.height}px exceed DeAPI maximum (${DEAPI_MAX_IMAGE_PX}px).`,
-        });
-        continue;
-      }
-      const baseName = name.replace(/\.[^.]+$/, '') || 'scene';
-      inspected.push({
-        file,
-        mime: meta.mime,
-        filename: `${baseName}${meta.ext}`,
-      });
-    }
+    const { inspected, validationErrors } = validateInspectedImages(files);
 
     if (validationErrors.length > 0) {
       res.status(422).json({
@@ -1271,10 +1490,9 @@ apiRouter.post('/jobs', (req: Request, res: Response, next: NextFunction) => {
       return;
     }
 
-    // Fetch live model spec from DeAPI so parameters always match model limits
-    const liveModels = await fetchLiveDeapiModels(false);
     const chosenModelSlug = (body.model || getDefaultModel()).trim();
-    const modelSpec = liveModels.find((m) => m.slug === chosenModelSlug);
+    const hasClientResolved = Boolean(body.width && body.height && body.frames && body.fps);
+    const modelSpec = await resolveModelSpecSafe(chosenModelSlug, hasClientResolved);
 
     const resolvedParams = resolveAnimationParams(modelSpec, chosenModelSlug, {
       width: parseOptionalInt(body.width),
@@ -1296,6 +1514,9 @@ apiRouter.post('/jobs', (req: Request, res: Response, next: NextFunction) => {
     let actualModelUsed = resolvedParams.model;
 
     for (let idx = 0; idx < totalScenes; idx += 1) {
+      if (idx > 0) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
       const item = inspected[idx];
       const override = idx < sceneOverrides.length ? sceneOverrides[idx] : {};
       const scenePreset = (override.preset || globalPreset).trim();
@@ -1338,7 +1559,7 @@ apiRouter.post('/jobs', (req: Request, res: Response, next: NextFunction) => {
     res.status(201).json({ job_id: jobId });
   } catch (err: unknown) {
     if (err instanceof DeapiHttpError) {
-      res.status(err.statusCode).json({ detail: err.message });
+      sendDeapiHttpError(res, err);
       return;
     }
     res.status(502).json({
@@ -1513,7 +1734,7 @@ apiRouter.get('/jobs/:jobId', async (req: Request, res: Response) => {
     });
   } catch (err: unknown) {
     if (err instanceof DeapiHttpError) {
-      res.status(err.statusCode).json({ detail: err.message });
+      sendDeapiHttpError(res, err);
       return;
     }
     res.status(502).json({
@@ -1643,14 +1864,14 @@ apiRouter.get('/jobs/:jobId/video', async (req: Request, res: Response) => {
 
 apiRouter.put('/jobs/:jobId/order', (_req: Request, res: Response) => {
   res.status(400).json({
-    detail: 'Reordering scenes after submission requires the stateful FFmpeg/Python backend.',
+    detail: 'Reordering scenes after submission is not supported on stateless serverless deployments.',
   });
 });
 
 apiRouter.post('/jobs/:jobId/retry', (_req: Request, res: Response) => {
   res.status(400).json({
     detail:
-      'Stateless Vercel serverless jobs do not retain uploaded images after submission. Please start a new walkthrough.',
+      'Stateless serverless jobs do not retain uploaded images after submission. Please start a new walkthrough.',
   });
 });
 

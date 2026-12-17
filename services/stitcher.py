@@ -48,6 +48,9 @@ class StitcherService:
         clip_paths: List[Union[str, Path]],
         out_path: Union[str, Path],
         transition_duration_s: float = 0.5,
+        width: int = 1920,
+        height: int = 1080,
+        fps: int = 30,
     ) -> Path:
         """
         Concatenates multiple video clips using crossfades.
@@ -55,6 +58,10 @@ class StitcherService:
         """
         if not clip_paths:
             raise ValueError("Cannot stitch an empty list of clips.")
+
+        out_w = max(256, int(width) - (int(width) % 2))
+        out_h = max(256, int(height) - (int(height) % 2))
+        out_fps = max(12, min(60, int(fps)))
 
         resolved_clips = [Path(p).resolve() for p in clip_paths]
         for c in resolved_clips:
@@ -64,19 +71,19 @@ class StitcherService:
         dest_mp4 = Path(out_path).resolve()
         dest_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-        # Single clip case: normalize to 1920x1080 30fps yuv420p and add faststart flag
+        # Single clip case: normalize to target resolution/fps yuv420p and add faststart flag
         if len(resolved_clips) == 1:
             args = [
                 "-i",
                 str(resolved_clips[0]),
                 "-vf",
-                "setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,setsar=1,format=yuv420p",
+                f"setpts=PTS-STARTPTS,scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2,fps={out_fps},setsar=1,format=yuv420p",
                 "-c:v",
                 "libx264",
                 "-pix_fmt",
                 "yuv420p",
                 "-r",
-                "30",
+                str(out_fps),
                 "-movflags",
                 "+faststart",
                 str(dest_mp4),
@@ -94,14 +101,14 @@ class StitcherService:
         min_clip_dur = min(durations) if durations else transition_duration_s
         effective_transition = min(transition_duration_s, max(0.05, min_clip_dur * 0.45))
 
-        # Build ffmpeg input arguments and normalize streams to 1920x1080 30fps with clean PTS
+        # Build ffmpeg input arguments and normalize streams with clean PTS
         ffmpeg_inputs: List[str] = []
         filter_parts: List[str] = []
 
         for idx, clip in enumerate(resolved_clips):
             ffmpeg_inputs.extend(["-i", str(clip)])
             filter_parts.append(
-                f"[{idx}:v]setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,setsar=1,format=yuv420p[s{idx}]"
+                f"[{idx}:v]setpts=PTS-STARTPTS,scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2,fps={out_fps},setsar=1,format=yuv420p[s{idx}]"
             )
 
         current_offset = 0.0
@@ -137,7 +144,7 @@ class StitcherService:
             "-pix_fmt",
             "yuv420p",
             "-r",
-            "30",
+            str(out_fps),
             "-movflags",
             "+faststart",
             str(dest_mp4),

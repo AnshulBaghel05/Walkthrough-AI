@@ -13,56 +13,78 @@ GLOBAL_WALKTHROUGH_STYLE: str = (
 
 REAL_ESTATE_PRESETS: List[Dict[str, str]] = [
     {
-        "id": "cinematic_room_reveal",
-        "name": "Cinematic Room Reveal",
-        "description": "Gentle forward-and-side reveal opening up the full room depth and focal features.",
-        "motion_prompt": "smooth cinematic room reveal gliding gently inward while unveiling architectural sightlines and depth",
+        "id": "luxury_room_reveal",
+        "name": "Luxury Room Reveal",
+        "description": "Slow zoom-in with subtle horizontal movement unveiling architectural depth.",
+        "motion_prompt": "smooth cinematic luxury room reveal gliding gently inward with subtle horizontal sweep",
     },
     {
-        "id": "slow_dolly_in",
-        "name": "Slow Dolly In",
-        "description": "Steady linear forward push drawing viewers naturally toward the centerpiece of the room.",
-        "motion_prompt": "slow controlled forward Steadicam dolly moving steadily into the space toward the focal area",
+        "id": "elegant_interior_showcase",
+        "name": "Elegant Interior Showcase",
+        "description": "Gentle zoom-out revealing more of the room layout and composition.",
+        "motion_prompt": "elegant interior showcase camera pulling smoothly back to reveal full room proportions and finishes",
     },
     {
-        "id": "smooth_pan",
-        "name": "Smooth Pan",
-        "description": "Graceful horizontal pan sweeping across wide open living spaces, kitchens, or views.",
-        "motion_prompt": "silky horizontal panoramic camera pan smoothly sweeping across the breadth of the space",
+        "id": "architectural_focus",
+        "name": "Architectural Focus",
+        "description": "Controlled upward movement emphasizing ceiling lines and structural details.",
+        "motion_prompt": "controlled architectural showcase gliding steadily upward and inward across structural details",
     },
     {
-        "id": "luxury_property_showcase",
-        "name": "Luxury Property Showcase",
-        "description": "Refined editorial glide highlighting natural textures, finishes, and ambient lighting.",
-        "motion_prompt": "refined luxury property showcase camera glide highlighting architectural finishes, fixtures, and natural light",
+        "id": "living_room_cinematic",
+        "name": "Living Room Cinematic",
+        "description": "Slow diagonal movement with subtle zoom across seating and sightlines.",
+        "motion_prompt": "slow diagonal Steadicam living room glide with subtle forward zoom and natural lighting",
     },
     {
-        "id": "architectural_walkthrough",
-        "name": "Architectural Walkthrough",
-        "description": "Continuous eye-level tour motion connecting hallways, doorways, and open floor plans.",
-        "motion_prompt": "continuous eye-level architectural walkthrough tour gliding smoothly through the floor plan",
+        "id": "kitchen_showcase",
+        "name": "Kitchen Showcase",
+        "description": "Gentle horizontal pan highlighting islands, cabinetry, and countertops.",
+        "motion_prompt": "silky horizontal kitchen pan gliding smoothly across islands, appliances, and cabinetry",
     },
     {
-        "id": "exterior_reveal",
-        "name": "Exterior Reveal",
-        "description": "Elevated, composed curb-appeal approach showcasing facade lines, roofing, and entryway.",
-        "motion_prompt": "composed exterior real estate reveal approaching the property facade smoothly to showcase architecture and curb appeal",
+        "id": "bedroom_showcase",
+        "name": "Bedroom Showcase",
+        "description": "Slow zoom-in with calm, stable framing centered on the primary suite.",
+        "motion_prompt": "calm slow forward dolly into primary bedroom preserving balanced natural composition",
     },
     {
-        "id": "garden_landscape_reveal",
-        "name": "Garden & Landscape Reveal",
-        "description": "Breezy, tranquil outdoor glide revealing patios, pools, landscaping, and foliage.",
-        "motion_prompt": "tranquil outdoor landscape reveal drifting gently across garden greenery, patio seating, and natural surroundings",
+        "id": "exterior_property_reveal",
+        "name": "Exterior Property Reveal",
+        "description": "Smooth zoom-out emphasizing the full building facade and curb appeal.",
+        "motion_prompt": "composed exterior real estate reveal pulling back smoothly to showcase facade and architecture",
     },
     {
-        "id": "static_cinematic_motion",
-        "name": "Static Cinematic Motion",
-        "description": "Minimal, tripod-like micro-drift with subtle ambient light shimmer and zero geometry shift.",
-        "motion_prompt": "virtually locked-off tripod cinematic framing with subtle atmospheric micro-motion and soft natural light shimmer",
+        "id": "garden_landscape",
+        "name": "Garden & Landscape",
+        "description": "Gentle pan across outdoor landscaping, patios, pools, and foliage.",
+        "motion_prompt": "tranquil outdoor garden and landscape pan drifting gently across greenery and patio spaces",
+    },
+    {
+        "id": "static_cinematic",
+        "name": "Static Cinematic",
+        "description": "Minimal tripod-like movement with a very subtle breathing zoom.",
+        "motion_prompt": "tripod-stabilized framing with subtle minimal atmospheric zoom and zero geometry drift",
+    },
+    {
+        "id": "custom_movement",
+        "name": "Custom Movement",
+        "description": "User-controlled zoom direction, intensity, pan path, speed, and framing.",
+        "motion_prompt": "smooth architectural camera motion following custom configured pan and zoom trajectory",
     },
 ]
 
 _PRESET_MAP: Dict[str, Dict[str, str]] = {p["id"]: p for p in REAL_ESTATE_PRESETS}
+_LEGACY_PRESET_ALIASES: Dict[str, str] = {
+    "cinematic_room_reveal": "luxury_room_reveal",
+    "luxury_property_showcase": "luxury_room_reveal",
+    "slow_dolly_in": "bedroom_showcase",
+    "smooth_pan": "kitchen_showcase",
+    "architectural_walkthrough": "architectural_focus",
+    "exterior_reveal": "exterior_property_reveal",
+    "garden_landscape_reveal": "garden_landscape",
+    "static_cinematic_motion": "static_cinematic",
+}
 
 
 def list_real_estate_presets() -> List[Dict[str, str]]:
@@ -71,9 +93,11 @@ def list_real_estate_presets() -> List[Dict[str, str]]:
 
 
 def get_preset_by_id(preset_id: Optional[str]) -> Dict[str, str]:
-    """Resolves a preset dictionary by ID, defaulting to cinematic_room_reveal."""
-    if preset_id and preset_id in _PRESET_MAP:
-        return _PRESET_MAP[preset_id]
+    """Resolves a preset dictionary by ID (or legacy alias), defaulting to luxury_room_reveal."""
+    if preset_id:
+        mapped = _LEGACY_PRESET_ALIASES.get(preset_id, preset_id)
+        if mapped in _PRESET_MAP:
+            return _PRESET_MAP[mapped]
     return REAL_ESTATE_PRESETS[0]
 
 
@@ -93,7 +117,8 @@ def enhance_real_estate_prompt(
     Combines the selected motion preset, optional user instructions, scene continuity index,
     and strict architectural fidelity rules tailored for DeAPI image-to-video generation.
     """
-    preset = _PRESET_MAP.get(preset_id) if preset_id else None
+    mapped_id = _LEGACY_PRESET_ALIASES.get(preset_id, preset_id) if preset_id else None
+    preset = _PRESET_MAP.get(mapped_id) if mapped_id else None
     motion_instruction = preset["motion_prompt"] if preset else get_camera_motion_by_index(scene_index)
 
     parts: List[str] = [

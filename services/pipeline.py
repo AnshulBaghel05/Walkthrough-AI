@@ -190,6 +190,11 @@ async def process_single_clip(
                 "steps": job_settings.get("steps"),
                 "guidance": job_settings.get("guidance"),
                 "negative_prompt": negative_prompt,
+                "preset": effective_preset,
+                "zoom_direction": job_settings.get("zoom_direction"),
+                "zoom_intensity": job_settings.get("zoom_intensity"),
+                "pan_direction": job_settings.get("pan_direction"),
+                "speed": job_settings.get("speed"),
                 "progress_callback": on_remote_progress,
                 "result_callback": on_remote_result,
             }
@@ -371,10 +376,19 @@ async def run_pipeline_for_job(job_id: str, custom_provider: Optional[VideoProvi
         logger.info("All %d clips verified. Stitching final walkthrough video with continuous crossfades...", total_images)
 
         final_video_path = default_storage.get_job_dir(job_id) / f"walkthrough_{job_id}.mp4"
+        stitch_w = int(job_settings.get("width") or 1920)
+        stitch_h = int(job_settings.get("height") or 1080)
+        stitch_fps = int(job_settings.get("fps") or 30)
+        if provider.name != "ffmpeg":
+            # DeAPI clips normalize nicely to standard 1080p@30fps crossfade output
+            stitch_w, stitch_h, stitch_fps = 1920, 1080, 30
         await default_stitcher.stitch_clips(
             clip_paths=generated_clip_paths,
             out_path=final_video_path,
             transition_duration_s=0.65,
+            width=stitch_w,
+            height=stitch_h,
+            fps=stitch_fps,
         )
 
         if not final_video_path.exists() or final_video_path.stat().st_size == 0:

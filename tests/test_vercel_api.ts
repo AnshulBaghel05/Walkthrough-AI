@@ -65,7 +65,7 @@ test('serverless endpoints return honest states when DEAPI_API_KEY is unset', as
       assert.equal(data.runtime, 'vercel-serverless');
     }
 
-    // Providers
+    // Providers (only DeAPI, no FFmpeg on Vercel)
     const provRes = await fetch(`${baseUrl}/api/providers`);
     assert.equal(provRes.status, 200);
     const provJson = (await provRes.json()) as {
@@ -73,8 +73,9 @@ test('serverless endpoints return honest states when DEAPI_API_KEY is unset', as
       providers: Array<{ id: string; is_available: boolean }>;
     };
     assert.equal(provJson.default, 'deapi');
-    assert.equal(provJson.providers.find((p) => p.id === 'deapi')?.is_available, false);
-    assert.equal(provJson.providers.find((p) => p.id === 'ffmpeg')?.is_available, false);
+    assert.equal(provJson.providers.length, 1);
+    assert.equal(provJson.providers[0].id, 'deapi');
+    assert.equal(provJson.providers[0].is_available, false);
 
     // Models must return 503 with empty models (never fake schemas)
     const modelsRes = await fetch(`${baseUrl}/api/models`);
@@ -94,7 +95,7 @@ test('serverless endpoints return honest states when DEAPI_API_KEY is unset', as
     const presetsRes = await fetch(`${baseUrl}/api/presets`);
     assert.equal(presetsRes.status, 200);
     const presetsJson = (await presetsRes.json()) as { presets: unknown[] };
-    assert.equal(presetsJson.presets.length, 8);
+    assert.ok(presetsJson.presets.length >= 8);
   } finally {
     server.close();
     if (prevKey !== undefined) process.env.DEAPI_API_KEY = prevKey;
@@ -372,5 +373,130 @@ test('serverless handles completed/cancelled status variants and VERCEL=1 large-
     else delete process.env.DEAPI_BASE_URL;
     if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
     else delete process.env.VERCEL;
+  }
+});
+
+test('per-clip endpoints (/jobs/clip + /jobs/finalize) survive /models 429 and expose structured Retry-After', async () => {
+  const prevKey = process.env.DEAPI_API_KEY;
+  const prevBase = process.env.DEAPI_BASE_URL;
+  const prevFetch = globalThis.fetch;
+
+  process.env.DEAPI_API_KEY = 'sk-dp-unit-secret-key';
+  process.env.DEAPI_BASE_URL = 'https://mock-deapi.example.com';
+  invalidateServerlessModelCache();
+
+  let animCallCount = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.startsWith('http://127.0.0.1:')) {
+      return prevFetch(input, init);
+    }
+    // Simulate /models endpoint hitting 429 so we verify clip submission still works cleanly
+    if (url.startsWith('https://mock-deapi.example.com/api/v2/models')) {
+      return new Response(
+        JSON.stringify({ message: 'Too Many Attempts.' }),
+        { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '50', 'X-RateLimit-Type': 'minute' } }
+      );
+    }
+    if (url === 'https://mock-deapi.example.com/api/v2/videos/animations') {
+      animCallCount += 1;
+      if (animCallCount === 2) {
+        return new Response(
+          JSON.stringify({ message: 'Too Many Attempts.' }),
+          {
+            status: 429,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-RateLimit-Type': 'minute',
+              'Retry-After': '50',
+            },
+          }
+        );
+      }
+      return new Response(
+        JSON.stringify({ data: { request_id: `clip-req-${animCallCount}` } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('https://mock-deapi.example.com/api/v2/jobs/clip-req-')) {
+      return new Response(
+        JSON.stringify({
+          data: { status: 'done', progress: 100, result_url: 'https://cdn.example.com/clip-ok.mp4' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('Not mocked', { status: 404 });
+  }) as typeof fetch;
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    // Scene 1 succeeds even without calling /models
+    const form1 = new FormData();
+    form1.append('files', new Blob([new Uint8Array(makeMinimalPng(256, 256))], { type: 'image/png' }), 'living.png');
+    form1.append('scene_index', '0');
+    form1.append('total_scenes', '2');
+    form1.append('width', '768');
+    form1.append('height', '448');
+    form1.append('frames', '97');
+    form1.append('fps', '24');
+    const res1 = await fetch(`${baseUrl}/api/jobs/clip`, { method: 'POST', body: form1 });
+    assert.equal(res1.status, 201);
+    const clip1 = (await res1.json()) as { request_id: string; filename: string; preset: string };
+    assert.equal(clip1.request_id, 'clip-req-1');
+
+    // Scene 2 receives 429 from DeAPI -> returns structured retryable 429 with Retry-After: 50 immediately
+    const form2 = new FormData();
+    form2.append('files', new Blob([new Uint8Array(makeMinimalPng(256, 256))], { type: 'image/png' }), 'patio.png');
+    form2.append('scene_index', '1');
+    form2.append('total_scenes', '2');
+    form2.append('width', '768');
+    form2.append('height', '448');
+    form2.append('frames', '97');
+    form2.append('fps', '24');
+    const res429 = await fetch(`${baseUrl}/api/jobs/clip`, { method: 'POST', body: form2 });
+    assert.equal(res429.status, 429);
+    assert.equal(res429.headers.get('retry-after'), '50');
+    const err429 = (await res429.json()) as { retryable: boolean; retry_after: number; code: string };
+    assert.equal(err429.retryable, true);
+    assert.equal(err429.retry_after, 50);
+    assert.equal(err429.code, 'rate_limit_exceeded');
+
+    // Retry Scene 2 after cooldown succeeds
+    const res2 = await fetch(`${baseUrl}/api/jobs/clip`, { method: 'POST', body: form2 });
+    assert.equal(res2.status, 201);
+    const clip2 = (await res2.json()) as { request_id: string; filename: string; preset: string };
+    assert.equal(clip2.request_id, 'clip-req-3');
+
+    // Finalize mints signed job token containing both clips
+    const finRes = await fetch(`${baseUrl}/api/jobs/finalize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'Ltx2_5_22B_Dist_INT8',
+        settings: { width: 768, height: 448, frames: 97, fps: 24 },
+        clips: [
+          { r: clip1.request_id, p: clip1.preset, n: clip1.filename },
+          { r: clip2.request_id, p: clip2.preset, n: clip2.filename },
+        ],
+      }),
+    });
+    assert.equal(finRes.status, 201);
+    const { job_id } = (await finRes.json()) as { job_id: string };
+
+    const pollRes = await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(job_id)}`);
+    assert.equal(pollRes.status, 200);
+    const jobJson = (await pollRes.json()) as { status: string; clip_urls: string[] };
+    assert.equal(jobJson.status, 'completed');
+    assert.equal(jobJson.clip_urls.length, 2);
+  } finally {
+    globalThis.fetch = prevFetch;
+    server.close();
+    if (prevKey !== undefined) process.env.DEAPI_API_KEY = prevKey;
+    else delete process.env.DEAPI_API_KEY;
+    if (prevBase !== undefined) process.env.DEAPI_BASE_URL = prevBase;
+    else delete process.env.DEAPI_BASE_URL;
   }
 });

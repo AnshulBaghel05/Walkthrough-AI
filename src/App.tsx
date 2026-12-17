@@ -106,8 +106,6 @@ export function App() {
     setCurrentScreen('upload');
   };
 
-  const isServerless = Boolean(health?.capabilities?.serverless);
-
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       {/* Top Navigation Bar */}
@@ -143,31 +141,13 @@ export function App() {
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>{health.deapi_configured ? 'DeAPI Connected' : 'DeAPI Key Unset'}</span>
                 </div>
-                {!isServerless ? (
-                  <div
-                    className={`hidden md:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
-                      health.ffmpeg_available
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : 'bg-amber-50 text-amber-700 border-amber-200'
-                    }`}
-                    title={`Default Engine: ${health.provider}`}
-                  >
-                    {health.ffmpeg_available ? (
-                      <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                    ) : (
-                      <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                    )}
-                    <span>{health.ffmpeg_available ? 'FFmpeg Ready' : 'FFmpeg Missing'}</span>
-                  </div>
-                ) : (
-                  <div
-                    className="hidden md:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border bg-slate-100 text-slate-700 border-slate-200"
-                    title="Vercel Serverless API connected"
-                  >
-                    <CheckCircle className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Serverless API</span>
-                  </div>
-                )}
+                <div
+                  className="hidden md:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border bg-slate-100 text-slate-700 border-slate-200"
+                  title="DeAPI Serverless Walkthrough Engine"
+                >
+                  <CheckCircle className="w-3.5 h-3.5 text-blue-600" />
+                  <span>DeAPI v2 Demo</span>
+                </div>
               </>
             )}
           </div>

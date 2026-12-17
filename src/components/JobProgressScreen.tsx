@@ -9,7 +9,7 @@ import {
   Sparkles,
   ArrowLeft,
 } from 'lucide-react';
-import { fetchJob, retryJob, JobDetail, ClipDetail, HealthResponse } from '../api/client';
+import { fetchJob, retryJob, JobDetail, ClipDetail, HealthResponse, StructuredApiError } from '../api/client';
 
 interface JobProgressScreenProps {
   jobId: string;
@@ -39,16 +39,17 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
     }
   };
 
-  const scheduleNextPoll = () => {
+  const scheduleNextPoll = (delayMs = 5000) => {
     stopPolling();
     if (!mountedRef.current || completedRef.current) return;
     pollTimerRef.current = window.setTimeout(() => {
       void runPollLoop();
-    }, 2500);
+    }, delayMs);
   };
 
   const runPollLoop = async () => {
     if (!mountedRef.current || completedRef.current) return;
+    let nextDelay = 5000;
     try {
       const data = await fetchJob(jobId);
       if (!mountedRef.current || completedRef.current) return;
@@ -82,6 +83,11 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
       }
     } catch (err: unknown) {
       if (!mountedRef.current) return;
+      if (err instanceof StructuredApiError && err.status === 429 && err.retryable) {
+        nextDelay = Math.max(10000, ((err.retryAfter ?? 15) + 1) * 1000);
+        scheduleNextPoll(nextDelay);
+        return;
+      }
       consecutiveErrorsRef.current += 1;
       const msg = err instanceof Error ? err.message : 'Error fetching job progress.';
       // Keep polling through brief network hiccups; display banner if it persists
@@ -90,7 +96,7 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
       }
     }
 
-    scheduleNextPoll();
+    scheduleNextPoll(nextDelay);
   };
 
   useEffect(() => {
@@ -124,14 +130,8 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
   };
 
   const getProviderLabel = (providerId?: string | null) => {
-    switch (providerId) {
-      case 'deapi':
-        return 'DeAPI AI';
-      case 'ffmpeg':
-        return 'Ken Burns (FFmpeg)';
-      default:
-        return providerId || 'Engine';
-    }
+    if (!providerId || providerId === 'deapi') return 'DeAPI AI';
+    return providerId;
   };
 
   const clips = job?.per_clip_progress || [];

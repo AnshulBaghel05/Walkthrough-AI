@@ -345,6 +345,10 @@ async def create_job(
     negative_prompt: Optional[str] = Form(None, description="Negative prompt (if supported)"),
     preset: Optional[str] = Form(None, description="Real estate motion preset ID"),
     custom_prompt: Optional[str] = Form(None, description="Custom scene direction prompt"),
+    zoom_direction: Optional[str] = Form(None, description="Ken Burns zoom direction ('in', 'out', 'none')"),
+    zoom_intensity: Optional[float] = Form(None, description="Ken Burns zoom intensity (1.0 - 1.4)"),
+    pan_direction: Optional[str] = Form(None, description="Ken Burns pan direction"),
+    speed: Optional[str] = Form(None, description="Ken Burns speed ('slow', 'medium', 'brisk')"),
     scene_settings_json: Optional[str] = Form(
         None,
         description="Optional JSON array of per-scene {preset, custom_prompt} overrides aligned to files",
@@ -420,6 +424,10 @@ async def create_job(
             "negative_prompt": negative_prompt,
             "preset": preset,
             "custom_prompt": custom_prompt,
+            "zoom_direction": zoom_direction,
+            "zoom_intensity": zoom_intensity,
+            "pan_direction": pan_direction,
+            "speed": speed,
         }.items()
         if v is not None and v != ""
     }
