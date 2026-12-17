@@ -1,23 +1,44 @@
-import React from 'react';
-import { Download, RotateCcw, AlertCircle, CheckCircle2 } from 'lucide-react';
-import { JobDetail, getVideoUrl } from '../api/client';
+import React, { useState } from 'react';
+import { Download, RotateCcw, AlertCircle, CheckCircle2, Play } from 'lucide-react';
+import { HealthResponse, JobDetail, getVideoUrl, resolveClipUrl } from '../api/client';
 
 interface VideoResultScreenProps {
   job: JobDetail;
+  health?: HealthResponse | null;
   onNewWalkthrough: () => void;
 }
 
 export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
   job,
+  health,
   onNewWalkthrough,
 }) => {
-  const videoUrl = getVideoUrl(job.id);
-  const s = job.settings || {};
+  const clipUrls = React.useMemo(() => {
+    if (job.clip_urls && job.clip_urls.length > 0) {
+      return job.clip_urls.map(resolveClipUrl);
+    }
+    if (job.output_url) {
+      return [resolveClipUrl(job.output_url)];
+    }
+    return [getVideoUrl(job.id)];
+  }, [job.id, job.output_url, job.clip_urls]);
 
-  const handleDownload = () => {
+  const [activeIndex, setActiveIndex] = useState<number>(0);
+  const activeVideoUrl = clipUrls[activeIndex] || clipUrls[0];
+  const isPlaylist = clipUrls.length > 1;
+  const s = (job.settings || {}) as Record<string, unknown>;
+  const isStitched = Boolean(health?.capabilities?.multi_clip_stitching ?? !isPlaylist);
+
+  const handleEnded = () => {
+    if (isPlaylist) {
+      setActiveIndex((prev) => (prev + 1) % clipUrls.length);
+    }
+  };
+
+  const handleDownload = (url: string, filename: string) => {
     const anchor = document.createElement('a');
-    anchor.href = videoUrl;
-    anchor.download = `walkthrough_${job.id.substring(0, 8)}.mp4`;
+    anchor.href = url;
+    anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
@@ -35,7 +56,9 @@ export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
           Your Property Video Walkthrough
         </h1>
         <p className="text-sm text-slate-600 max-w-xl mx-auto">
-          High-definition 1080p walkthrough video ready for listing portals, MLS, virtual tours, and social media.
+          {isPlaylist
+            ? `Playing all ${clipUrls.length} DeAPI AI scene clips sequentially. Select any scene below or download individual MP4 clips.`
+            : 'High-definition 1080p walkthrough video ready for listing portals, MLS, virtual tours, and social media.'}
         </p>
       </div>
 
@@ -43,16 +66,43 @@ export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
       <div className="bg-slate-950 rounded-2xl overflow-hidden shadow-2xl border border-slate-800">
         <div className="aspect-video w-full relative bg-black flex items-center justify-center">
           <video
-            src={videoUrl}
+            key={activeVideoUrl}
+            src={activeVideoUrl}
             controls
             autoPlay
-            loop
+            loop={!isPlaylist}
+            onEnded={handleEnded}
             playsInline
             className="w-full h-full object-contain"
           >
             Your browser does not support the video tag.
           </video>
         </div>
+
+        {isPlaylist && (
+          <div className="bg-slate-900 border-t border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-300">
+              Playing Scene {activeIndex + 1} of {clipUrls.length}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {clipUrls.map((_url, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => setActiveIndex(idx)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold transition ${
+                    idx === activeIndex
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  <Play className="w-3 h-3" />
+                  Scene {idx + 1}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Mandated Legal Disclaimer */}
@@ -74,16 +124,21 @@ export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
             {job.model ? ` • Model: ${job.model}` : ''}
           </div>
           <div>
-            Final Output: <strong>1920×1080 MP4 (H.264 @ 30 FPS)</strong> •{' '}
-            {job.images?.length || 0} Scene(s)
+            Output:{' '}
+            <strong>
+              {isStitched
+                ? '1920×1080 MP4 (H.264 @ 30 FPS)'
+                : `${clipUrls.length} DeAPI Scene MP4 Clip(s)`}
+            </strong>{' '}
+            • {job.images?.length || clipUrls.length} Scene(s)
           </div>
-          {(s.aspect_ratio || s.preset || s.frames) && (
+          {(Boolean(s.aspect_ratio) || Boolean(s.preset) || Boolean(s.frames)) && (
             <div className="text-slate-500">
-              {s.aspect_ratio ? `Aspect: ${s.aspect_ratio} ` : ''}
-              {s.width && s.height ? `(${s.width}×${s.height}) ` : ''}
-              {s.frames ? `• ${s.frames} frames ` : ''}
-              {s.fps ? `@ ${s.fps}fps ` : ''}
-              {s.preset ? `• Preset: ${s.preset}` : ''}
+              {s.aspect_ratio ? `Aspect: ${String(s.aspect_ratio)} ` : ''}
+              {s.width && s.height ? `(${String(s.width)}×${String(s.height)}) ` : ''}
+              {s.frames ? `• ${String(s.frames)} frames ` : ''}
+              {s.fps ? `@ ${String(s.fps)}fps ` : ''}
+              {s.preset ? `• Preset: ${String(s.preset)}` : ''}
             </div>
           )}
         </div>
@@ -100,11 +155,18 @@ export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
 
           <button
             type="button"
-            onClick={handleDownload}
+            onClick={() =>
+              handleDownload(
+                activeVideoUrl,
+                isPlaylist
+                  ? `walkthrough_scene_${activeIndex + 1}.mp4`
+                  : `walkthrough_${job.id.substring(0, 8)}.mp4`
+              )
+            }
             className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow transition"
           >
             <Download className="w-4 h-4" />
-            <span>Download MP4</span>
+            <span>{isPlaylist ? `Download Scene ${activeIndex + 1} MP4` : 'Download MP4'}</span>
           </button>
         </div>
       </div>

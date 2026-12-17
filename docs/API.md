@@ -1,23 +1,23 @@
 # Walkthrough AI — REST API Documentation
 
-Base URL: `http://localhost:8000` (or `http://localhost:3000` via Vite/Express proxy)
+Base URL: `https://<your-vercel-app>/api` (single-domain Vercel Serverless) or `http://localhost:3000/api` (Vite/Express proxy). Both `/api/*` and bare `/*` paths are supported.
 
 ---
 
 ## 1. System & Discovery Endpoints
 
-### `GET /health`
-Verifies backend service health, FFmpeg availability, and whether `DEAPI_API_KEY` is configured.
+### `GET /api/health`
+Verifies backend service health, runtime (`vercel-serverless` or `python-fastapi`), `capabilities` (`multi_clip_stitching`, `offline_kenburns`, `serverless`, `max_upload_mb`), and whether `DEAPI_API_KEY` is configured.
 
-### `GET /providers`
+### `GET /api/providers`
 Lists available video generation engines:
 - `deapi`: DeAPI AI Image-to-Video (`POST https://api.deapi.ai/api/v2/videos/animations`)
-- `ffmpeg`: Offline Ken Burns via FFmpeg (zero network access, deterministic 1080p MP4)
+- `ffmpeg`: Offline Ken Burns via FFmpeg (available in Python/Docker runtime; marked unavailable in serverless)
 
-### `GET /models?refresh=false`
-Queries DeAPI `GET /api/v2/models?limit=50&filter[inference_types]=img2video` when `DEAPI_API_KEY` is configured (returning `is_live: true`) and falls back to documented DeAPI reference schemas (`is_live: false`) when unauthenticated.
+### `GET /api/models?refresh=false`
+Queries DeAPI `GET /api/v2/models?limit=50&filter[inference_types]=img2video` when `DEAPI_API_KEY` is configured (returning HTTP 200 and `is_live: true`). Returns HTTP `503` (or the upstream DeAPI HTTP status) with `models: []` when `DEAPI_API_KEY` is missing or invalid.
 
-### `GET /presets`
+### `GET /api/presets`
 Returns the 8 real-estate camera motion presets (`cinematic_room_reveal`, `slow_dolly_in`, `smooth_pan`, `luxury_property_showcase`, `architectural_walkthrough`, `exterior_reveal`, `garden_landscape_reveal`, `static_cinematic_motion`) and `default_negative_prompt`.
 
 ---

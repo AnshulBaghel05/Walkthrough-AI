@@ -9,16 +9,18 @@ import {
   Sparkles,
   ArrowLeft,
 } from 'lucide-react';
-import { fetchJob, retryJob, JobDetail, ClipDetail } from '../api/client';
+import { fetchJob, retryJob, JobDetail, ClipDetail, HealthResponse } from '../api/client';
 
 interface JobProgressScreenProps {
   jobId: string;
+  health?: HealthResponse | null;
   onCompleted: (job: JobDetail) => void;
   onBackToUpload: () => void;
 }
 
 export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
   jobId,
+  health,
   onCompleted,
   onBackToUpload,
 }) => {
@@ -145,6 +147,8 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
     );
   };
 
+  const isServerless = Boolean(health?.capabilities?.serverless);
+
   return (
     <div className="max-w-3xl mx-auto space-y-8 py-8 px-4">
       <div>
@@ -177,7 +181,9 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
         </h1>
 
         <p className="text-sm text-slate-600 max-w-lg mx-auto">
-          Processing every uploaded scene in order and stitching smooth crossfade transitions into 1080p MP4.
+          {isServerless
+            ? 'Generating each uploaded scene via DeAPI v2 image-to-video in exact room order.'
+            : 'Processing every uploaded scene in order and stitching smooth crossfade transitions into 1080p MP4.'}
         </p>
       </div>
 
@@ -191,15 +197,17 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
             </div>
           </div>
           <div className="flex gap-3 pt-1">
-            <button
-              type="button"
-              disabled={isRetrying}
-              onClick={handleRetry}
-              className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-md transition disabled:opacity-50"
-            >
-              <RotateCcw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
-              {isRetrying ? 'Retrying...' : 'Retry Job'}
-            </button>
+            {!isServerless && (
+              <button
+                type="button"
+                disabled={isRetrying}
+                onClick={handleRetry}
+                className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-md transition disabled:opacity-50"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
+                {isRetrying ? 'Retrying...' : 'Retry Job'}
+              </button>
+            )}
             <button
               type="button"
               onClick={onBackToUpload}

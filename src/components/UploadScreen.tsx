@@ -21,7 +21,9 @@ import {
   fetchModels,
   fetchPresets,
   fetchProviders,
+  prepareImagesForServerless,
   DeapiModel,
+  HealthResponse,
   MotionPreset,
   ProviderItem,
 } from '../api/client';
@@ -36,6 +38,7 @@ interface FileWithMeta {
 }
 
 interface UploadScreenProps {
+  health?: HealthResponse | null;
   onJobStarted: (jobId: string) => void;
 }
 
@@ -91,10 +94,11 @@ function computeModelResolution(
   return { width: w, height: h };
 }
 
-export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
+export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted }) => {
   const [items, setItems] = useState<FileWithMeta[]>([]);
   const [providers, setProviders] = useState<ProviderItem[]>([]);
-  const [selectedProvider, setSelectedProvider] = useState<string>('ffmpeg');
+  const [providersError, setProvidersError] = useState<string | null>(null);
+  const [selectedProvider, setSelectedProvider] = useState<string>('deapi');
 
   // DeAPI dynamic model & preset state
   const [models, setModels] = useState<DeapiModel[]>([]);
@@ -139,8 +143,8 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
     try {
       const data = await fetchModels(refresh);
       setModels(data.models || []);
-      setModelsIsLive(data.is_live);
-      setModelsError(data.error);
+      setModelsIsLive(Boolean(data.is_live));
+      setModelsError(data.error || null);
       if (data.models && data.models.length > 0) {
         const defaultFound = data.models.find((m) => m.slug === data.default_model);
         setSelectedModelSlug((prev) =>
@@ -148,29 +152,28 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
             ? prev
             : defaultFound?.slug || data.models[0].slug
         );
+      } else {
+        setSelectedModelSlug('');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Could not fetch DeAPI models:', err);
+      setModels([]);
+      setModelsIsLive(false);
+      setModelsError(err?.message || 'Unable to load DeAPI models from backend.');
     }
   };
 
   useEffect(() => {
     fetchProviders()
       .then((data) => {
-        setProviders(data.providers);
-        setSelectedProvider(data.default || 'ffmpeg');
+        setProviders(data.providers || []);
+        setProvidersError(null);
+        setSelectedProvider(data.default || 'deapi');
       })
-      .catch((err) => {
+      .catch((err: any) => {
         console.warn('Could not load providers list:', err);
-        setProviders([
-          {
-            id: 'ffmpeg',
-            name: 'Ken Burns (Offline FFmpeg)',
-            description: 'Local 1080p zoom/pan with portrait blurred fill.',
-            is_available: true,
-            offline: true,
-          },
-        ]);
+        setProviders([]);
+        setProvidersError(err?.message || 'Failed to load video engines from backend.');
       });
 
     loadModels(false);
@@ -423,7 +426,9 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
   };
 
   const selectedProviderMeta = providers.find((p) => p.id === selectedProvider);
-  const isProviderReady = selectedProviderMeta ? selectedProviderMeta.is_available : true;
+  const isProviderReady = selectedProviderMeta ? selectedProviderMeta.is_available : false;
+  const isServerlessRuntime = Boolean(health?.capabilities?.serverless);
+  const isMultiClipStitching = health?.capabilities?.multi_clip_stitching !== false;
 
   const handleSubmit = async () => {
     if (isSubmitting) return;
@@ -433,7 +438,10 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
     }
     if (!isProviderReady) {
       setErrorMsg(
-        `The selected engine (${selectedProviderMeta?.name || selectedProvider}) requires DEAPI_API_KEY configured on the server. Add DEAPI_API_KEY in .env or switch to Offline FFmpeg.`
+        selectedProvider === 'deapi'
+          ? modelsError ||
+            'DeAPI AI requires DEAPI_API_KEY configured on the server before generating videos.'
+          : 'The selected engine is unavailable in this server runtime.'
       );
       return;
     }
@@ -442,7 +450,11 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
     setIsSubmitting(true);
 
     try {
-      const filesToUpload = items.map((i) => i.file);
+      const rawFiles = items.map((i) => i.file);
+      const filesToUpload = isServerlessRuntime
+        ? await prepareImagesForServerless(rawFiles)
+        : rawFiles;
+
       const sceneSettings = items.map((i) => ({
         preset: i.preset || undefined,
         custom_prompt: i.customPrompt.trim() || undefined,
@@ -455,7 +467,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
 
       const res = await createJob(filesToUpload, {
         provider: selectedProvider,
-        model: isDeapi ? selectedModelSlug : undefined,
+        model: isDeapi && selectedModelSlug ? selectedModelSlug : undefined,
         aspectRatio: isDeapi ? aspectRatio : undefined,
         width: isDeapi ? computedResolution.width : undefined,
         height: isDeapi ? computedResolution.height : undefined,
@@ -732,6 +744,13 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
           )}
         </div>
 
+        {providersError && (
+          <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-xs text-red-800 flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
+            <div>{providersError}</div>
+          </div>
+        )}
+
         {/* Provider Toggle */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {providers.map((p) => {
@@ -755,13 +774,21 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
                   <span
                     className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
                       p.offline
-                        ? 'bg-emerald-100 text-emerald-700'
+                        ? p.is_available
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-slate-100 text-slate-600'
                         : p.is_available
                         ? 'bg-blue-100 text-blue-700'
                         : 'bg-amber-100 text-amber-800'
                     }`}
                   >
-                    {p.offline ? 'Offline • Ready' : p.is_available ? 'API Ready' : 'Key Required'}
+                    {p.offline
+                      ? p.is_available
+                        ? 'Offline • Ready'
+                        : 'Unavailable'
+                      : p.is_available
+                      ? 'API Ready'
+                      : 'Key Required'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-1.5">{p.description}</p>
@@ -770,14 +797,23 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
           })}
         </div>
 
-        {!isProviderReady && (
+        {!isProviderReady && selectedProviderMeta && (
           <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
             <div>
-              <strong>DEAPI_API_KEY is not configured on the server.</strong> Add{' '}
-              <code className="bg-amber-100 px-1 py-0.5 rounded">DEAPI_API_KEY</code> to your server environment
-              to run live DeAPI generation, or switch to <strong>Ken Burns (Offline FFmpeg)</strong> for instant
-              local walkthrough rendering.
+              {selectedProvider === 'deapi' ? (
+                <>
+                  <strong>DEAPI_API_KEY is not configured on the server.</strong> Add{' '}
+                  <code className="bg-amber-100 px-1 py-0.5 rounded">DEAPI_API_KEY</code> to your server
+                  environment variables to enable live DeAPI video generation.
+                </>
+              ) : (
+                <>
+                  <strong>Offline FFmpeg is unavailable in serverless runtime.</strong> Use{' '}
+                  <strong>DeAPI AI</strong> or configure <code className="bg-amber-100 px-1 py-0.5 rounded">VITE_API_URL</code>{' '}
+                  to point to a Docker/FastAPI FFmpeg worker.
+                </>
+              )}
             </div>
           </div>
         )}
@@ -791,22 +827,27 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
                 <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between">
                   <span>DeAPI Video Model</span>
                   <span className="text-[11px] font-medium normal-case text-slate-500">
-                    {modelsIsLive ? 'Live API Catalog' : 'Reference Schema'}
+                    {modelsIsLive ? 'Live API Catalog' : 'Disconnected'}
                   </span>
                 </label>
                 <select
                   value={selectedModelSlug}
+                  disabled={models.length === 0}
                   onChange={(e) => setSelectedModelSlug(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
-                  {models.map((m) => (
-                    <option key={m.slug} value={m.slug}>
-                      {m.name} ({m.slug})
-                    </option>
-                  ))}
+                  {models.length === 0 ? (
+                    <option value="">No live DeAPI models loaded</option>
+                  ) : (
+                    models.map((m) => (
+                      <option key={m.slug} value={m.slug}>
+                        {m.name} ({m.slug})
+                      </option>
+                    ))
+                  )}
                 </select>
                 {modelsError && (
-                  <p className="text-[11px] text-amber-700">{modelsError}</p>
+                  <p className="text-[11px] text-red-700 font-medium">{modelsError}</p>
                 )}
               </div>
 
@@ -1016,7 +1057,11 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onJobStarted }) => {
         <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-xs text-slate-500 flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>Crossfade transitions (0.65s) • 1080p 30fps H.264 FastStart MP4</span>
+            <span>
+              {isMultiClipStitching
+                ? 'Crossfade transitions (0.65s) • 1080p 30fps H.264 FastStart MP4'
+                : 'Live DeAPI v2 Scene Generation • Sequential MP4 Playback & Downloads'}
+            </span>
           </div>
 
           <button

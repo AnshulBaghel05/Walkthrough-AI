@@ -42,6 +42,7 @@ class JobDetailResponse(BaseModel):
     settings: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     output_url: Optional[str] = None
+    clip_urls: List[str] = Field(default_factory=list)
     created_at: datetime
     images: List[ImageResponse] = Field(default_factory=list)
     per_clip_progress: List[ClipResponse] = Field(default_factory=list)

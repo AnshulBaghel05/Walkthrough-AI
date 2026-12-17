@@ -60,7 +60,7 @@ export interface DeapiModel {
 
 export interface ModelsResponse {
   is_live: boolean;
-  source: 'live' | 'reference_schema';
+  source: 'live' | 'unconfigured' | 'error' | 'reference_schema';
   deapi_configured: boolean;
   default_model: string;
   error: string | null;
@@ -129,9 +129,10 @@ export interface JobDetail {
   status: 'queued' | 'processing' | 'completed' | 'failed';
   provider: string;
   model?: string | null;
-  settings?: Record<string, any> | null;
+  settings?: Record<string, unknown> | null;
   error: string | null;
   output_url: string | null;
+  clip_urls?: string[];
   created_at: string;
   images: ImageDetail[];
   per_clip_progress: ClipDetail[];
@@ -141,50 +142,215 @@ export interface JobCreateResponse {
   job_id: string;
 }
 
+export interface HealthCapabilities {
+  multi_clip_stitching?: boolean;
+  offline_kenburns?: boolean;
+  serverless?: boolean;
+  max_upload_mb?: number;
+}
+
 export interface HealthResponse {
   status: string;
   ffmpeg_available: boolean;
   deapi_configured?: boolean;
   provider: string;
+  runtime?: string;
+  capabilities?: HealthCapabilities;
 }
 
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const RAW_API_BASE = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 
-function getUrl(path: string): string {
+export function getUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  return `${API_BASE}${cleanPath}`;
+  if (RAW_API_BASE) {
+    // Avoid duplicate /api prefix if caller passed /api/* and VITE_API_URL already ends with /api
+    if (RAW_API_BASE.endsWith('/api') && cleanPath.startsWith('/api/')) {
+      return `${RAW_API_BASE}${cleanPath.slice(4)}`;
+    }
+    return `${RAW_API_BASE}${cleanPath}`;
+  }
+  // Same-origin deployment (Vercel serverless & local proxy): route all backend calls under /api/*
+  if (cleanPath === '/api' || cleanPath.startsWith('/api/')) {
+    return cleanPath;
+  }
+  return `/api${cleanPath}`;
+}
+
+export function resolveClipUrl(rawUrl: string): string {
+  if (/^https?:\/\//i.test(rawUrl)) {
+    return rawUrl;
+  }
+  if (RAW_API_BASE) {
+    const normalized = rawUrl.startsWith('/api/') ? rawUrl.slice(4) : rawUrl;
+    return getUrl(normalized);
+  }
+  return getUrl(rawUrl);
+}
+
+async function requestFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch {
+    throw new Error(
+      'Unable to connect to the backend API. Verify the deployment or VITE_API_URL setting.'
+    );
+  }
+}
+
+async function extractErrorMessage(res: Response, fallbackPrefix: string): Promise<string> {
+  let errMessage = `${fallbackPrefix}: HTTP ${res.status}`;
+  const rawText = await res.text().catch(() => '');
+  if (!rawText) return errMessage;
+
+  try {
+    const data = JSON.parse(rawText);
+    if (data && typeof data === 'object') {
+      if (data.detail && typeof data.detail === 'object' && Array.isArray(data.detail.errors)) {
+        errMessage = data.detail.errors
+          .map((e: { file: string; reason: string }) => `${e.file}: ${e.reason}`)
+          .join('; ');
+      } else if (data.detail) {
+        errMessage = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+      } else if (typeof data.error === 'string' && data.error) {
+        errMessage = data.error;
+      } else if (typeof data.message === 'string' && data.message) {
+        errMessage = data.message;
+      }
+    }
+  } catch {
+    const stripped = rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (stripped) {
+      errMessage = `${fallbackPrefix} (HTTP ${res.status}): ${stripped.slice(0, 180)}`;
+    }
+  }
+  return errMessage;
 }
 
 export async function fetchHealth(): Promise<HealthResponse> {
-  const res = await fetch(getUrl('/health'));
+  const res = await requestFetch(getUrl('/health'));
   if (!res.ok) {
-    throw new Error(`Health check failed: HTTP ${res.status}`);
+    throw new Error(await extractErrorMessage(res, 'Health check failed'));
   }
   return res.json();
 }
 
 export async function fetchProviders(): Promise<ProvidersResponse> {
-  const res = await fetch(getUrl('/providers'));
+  const res = await requestFetch(getUrl('/providers'));
   if (!res.ok) {
-    throw new Error(`Failed to fetch providers: HTTP ${res.status}`);
+    throw new Error(await extractErrorMessage(res, 'Failed to fetch providers'));
   }
   return res.json();
 }
 
 export async function fetchModels(refresh = false): Promise<ModelsResponse> {
-  const res = await fetch(getUrl(`/models${refresh ? '?refresh=true' : ''}`));
+  const res = await requestFetch(getUrl(`/models${refresh ? '?refresh=true' : ''}`));
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    const data = (await res.json().catch(() => null)) as ModelsResponse | null;
+    if (data && Array.isArray(data.models)) {
+      if (!res.ok && !data.error) {
+        data.error = `DeAPI models unavailable (HTTP ${res.status}).`;
+      }
+      return data;
+    }
+  }
   if (!res.ok) {
-    throw new Error(`Failed to fetch DeAPI models: HTTP ${res.status}`);
+    throw new Error(await extractErrorMessage(res, 'Failed to fetch DeAPI models'));
   }
   return res.json();
 }
 
 export async function fetchPresets(): Promise<PresetsResponse> {
-  const res = await fetch(getUrl('/presets'));
+  const res = await requestFetch(getUrl('/presets'));
   if (!res.ok) {
-    throw new Error(`Failed to fetch real estate presets: HTTP ${res.status}`);
+    throw new Error(await extractErrorMessage(res, 'Failed to fetch real estate presets'));
   }
   return res.json();
+}
+
+/**
+ * Downscales large camera photos on the client when running against Vercel Serverless
+ * (which enforces a 4.5 MB request body limit) while preserving shortest side >= 640px.
+ */
+export async function prepareImagesForServerless(files: File[]): Promise<File[]> {
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+  const SAFE_BUDGET_BYTES = 3.2 * 1024 * 1024;
+  if (totalBytes <= SAFE_BUDGET_BYTES) {
+    return files;
+  }
+
+  const perFileTarget = Math.max(180 * 1024, Math.floor(SAFE_BUDGET_BYTES / Math.max(1, files.length)));
+
+  const downscaleSingle = (file: File): Promise<File> =>
+    new Promise((resolve) => {
+      if (file.size <= perFileTarget) {
+        resolve(file);
+        return;
+      }
+      const img = new Image();
+      const objUrl = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        const origW = img.naturalWidth || 1280;
+        const origH = img.naturalHeight || 720;
+        const maxLongSide = 1280;
+        const minShortSide = 640;
+
+        let targetW = origW;
+        let targetH = origH;
+        const longSide = Math.max(origW, origH);
+        const shortSide = Math.min(origW, origH);
+
+        if (longSide > maxLongSide) {
+          let scale = maxLongSide / longSide;
+          if (shortSide * scale < minShortSide && shortSide >= minShortSide) {
+            scale = minShortSide / shortSide;
+          }
+          targetW = Math.max(1, Math.round(origW * scale));
+          targetH = Math.max(1, Math.round(origH * scale));
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(file);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+
+        const tryEncode = (quality: number) => {
+          canvas.toBlob(
+            (blob) => {
+              if (!blob) {
+                resolve(file);
+                return;
+              }
+              if (blob.size > perFileTarget && quality > 0.65) {
+                tryEncode(0.68);
+                return;
+              }
+              const baseName = file.name.replace(/\.[^.]+$/, '') || 'scene';
+              resolve(new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' }));
+            },
+            'image/jpeg',
+            quality
+          );
+        };
+        tryEncode(0.84);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(file);
+      };
+      img.src = objUrl;
+    });
+
+  return Promise.all(files.map(downscaleSingle));
 }
 
 export async function createJob(
@@ -218,61 +384,47 @@ export async function createJob(
     formData.append('scene_settings_json', JSON.stringify(opts.sceneSettings));
   }
 
-  const res = await fetch(getUrl('/jobs'), {
+  const res = await requestFetch(getUrl('/jobs'), {
     method: 'POST',
     body: formData,
   });
 
   if (!res.ok) {
-    let errMessage = `Upload failed with HTTP ${res.status}`;
-    try {
-      const data = await res.json();
-      if (data.detail && typeof data.detail === 'object' && Array.isArray(data.detail.errors)) {
-        errMessage = data.detail.errors
-          .map((e: { file: string; reason: string }) => `${e.file}: ${e.reason}`)
-          .join('; ');
-      } else if (data.detail) {
-        errMessage = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
-      }
-    } catch {
-      // ignore JSON parse error
-    }
-    throw new Error(errMessage);
+    throw new Error(await extractErrorMessage(res, 'Upload failed'));
   }
 
   return res.json();
 }
 
 export async function fetchJob(jobId: string): Promise<JobDetail> {
-  const res = await fetch(getUrl(`/jobs/${jobId}`));
+  const res = await requestFetch(getUrl(`/jobs/${encodeURIComponent(jobId)}`));
   if (!res.ok) {
-    throw new Error(`Failed to fetch job ${jobId}: HTTP ${res.status}`);
+    throw new Error(await extractErrorMessage(res, `Failed to fetch job ${jobId}`));
   }
   return res.json();
 }
 
 export async function reorderJobImages(jobId: string, imageIds: string[]): Promise<void> {
-  const res = await fetch(getUrl(`/jobs/${jobId}/order`), {
+  const res = await requestFetch(getUrl(`/jobs/${encodeURIComponent(jobId)}/order`), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ image_ids: imageIds }),
   });
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.detail || `Reorder failed with HTTP ${res.status}`);
+    throw new Error(await extractErrorMessage(res, 'Reorder failed'));
   }
 }
 
 export async function retryJob(jobId: string): Promise<void> {
-  const res = await fetch(getUrl(`/jobs/${jobId}/retry`), {
+  const res = await requestFetch(getUrl(`/jobs/${encodeURIComponent(jobId)}/retry`), {
     method: 'POST',
   });
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.detail || `Retry failed with HTTP ${res.status}`);
+    throw new Error(await extractErrorMessage(res, 'Retry failed'));
   }
 }
 
-export function getVideoUrl(jobId: string): string {
-  return getUrl(`/jobs/${jobId}/video`);
+export function getVideoUrl(jobId: string, clipIndex?: number): string {
+  const suffix = clipIndex !== undefined ? `?clip=${clipIndex}` : '';
+  return getUrl(`/jobs/${encodeURIComponent(jobId)}/video${suffix}`);
 }

@@ -1,9 +1,10 @@
 import express from 'express';
 import { createProxyMiddleware } from 'http-proxy-middleware';
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, spawnSync, ChildProcess } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { apiRouter } from './api/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,9 +28,20 @@ function resolvePythonExecutable(): string {
   return 'python3';
 }
 
-function startPythonBackend() {
+function hasPythonUvicorn(pythonBin: string): boolean {
+  try {
+    const res = spawnSync(pythonBin, ['-c', 'import uvicorn, fastapi'], {
+      stdio: 'ignore',
+      timeout: 3000,
+    });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function startPythonBackend(pythonBin: string) {
   if (isShuttingDown) return;
-  const pythonBin = resolvePythonExecutable();
   console.log(`[Server] Launching FastAPI backend (${pythonBin}) on port ${PYTHON_PORT}...`);
 
   pythonProcess = spawn(
@@ -53,7 +65,7 @@ function startPythonBackend() {
     console.warn(
       `[Server] Python backend exited with code ${code} (${signal}). Restarting in ${delayMs / 1000}s...`
     );
-    setTimeout(startPythonBackend, delayMs);
+    setTimeout(() => startPythonBackend(pythonBin), delayMs);
   });
 }
 
@@ -71,35 +83,51 @@ async function waitForPythonHealth(timeoutMs = 8000): Promise<void> {
 }
 
 async function startServer() {
-  startPythonBackend();
+  const pythonBin = resolvePythonExecutable();
+  const usePythonBackend = hasPythonUvicorn(pythonBin);
 
   const app = express();
 
-  // Proxy API routes to Python backend preserving full path
-  app.use(
-    createProxyMiddleware({
-      target: `http://127.0.0.1:${PYTHON_PORT}`,
-      changeOrigin: true,
-      pathFilter: (pathname) =>
-        pathname.startsWith('/jobs') ||
-        pathname.startsWith('/providers') ||
-        pathname.startsWith('/models') ||
-        pathname.startsWith('/presets') ||
-        pathname.startsWith('/health'),
-      on: {
-        error: (_err, _req, res) => {
-          if ('writeHead' in res && !res.headersSent) {
-            res.writeHead(503, { 'Content-Type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                detail: 'Video processing backend is starting up. Please retry in a moment.',
-              })
-            );
-          }
+  if (usePythonBackend) {
+    startPythonBackend(pythonBin);
+
+    app.use(
+      createProxyMiddleware({
+        target: `http://127.0.0.1:${PYTHON_PORT}`,
+        changeOrigin: true,
+        pathFilter: (pathname) =>
+          pathname.startsWith('/api/') ||
+          pathname.startsWith('/jobs') ||
+          pathname.startsWith('/providers') ||
+          pathname.startsWith('/models') ||
+          pathname.startsWith('/presets') ||
+          pathname.startsWith('/health'),
+        on: {
+          error: (_err, _req, res) => {
+            if ('writeHead' in res && !res.headersSent) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  detail: 'Video processing backend is starting up. Please retry in a moment.',
+                })
+              );
+            }
+          },
         },
-      },
-    })
-  );
+      })
+    );
+  } else {
+    console.log(
+      '[Server] Python FastAPI/uvicorn not found in runtime; serving Node.js /api handler directly.'
+    );
+    app.use('/api', apiRouter);
+    app.use((req, res, next) => {
+      if (/^\/(health|providers|models|presets|jobs)(\/|$)/.test(req.path)) {
+        return apiRouter(req, res, next);
+      }
+      return next();
+    });
+  }
 
   const isProduction = process.env.NODE_ENV === 'production';
 
@@ -117,7 +145,9 @@ async function startServer() {
     });
   }
 
-  await waitForPythonHealth();
+  if (usePythonBackend) {
+    await waitForPythonHealth();
+  }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Server] Walkthrough AI running on http://0.0.0.0:${PORT}`);

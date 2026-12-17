@@ -25,7 +25,6 @@ from app.schemas import (
     ReorderResponse,
 )
 from providers.deapi_client import (
-    REFERENCE_IMG2VIDEO_MODELS,
     DeapiAsyncClient,
     DeapiError,
 )
@@ -154,6 +153,16 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def normalize_api_prefix(request: Request, call_next):
+    path = request.scope.get("path", "")
+    if path.startswith("/api/"):
+        stripped = path[4:] or "/"
+        if stripped == "/health" or stripped.startswith(("/providers", "/models", "/presets", "/jobs")):
+            request.scope["path"] = stripped
+    return await call_next(request)
+
+
 @app.exception_handler(ImageValidationError)
 async def handle_image_validation_error(request: Request, exc: ImageValidationError):
     """Return clear 422 errors listing each rejected file and specific reason."""
@@ -190,6 +199,13 @@ async def health_check() -> Dict[str, Any]:
         "ffmpeg_available": is_ffmpeg_ready,
         "deapi_configured": bool(curr.DEAPI_API_KEY),
         "provider": curr.VIDEO_PROVIDER,
+        "runtime": "python-fastapi",
+        "capabilities": {
+            "multi_clip_stitching": is_ffmpeg_ready,
+            "offline_kenburns": is_ffmpeg_ready,
+            "serverless": False,
+            "max_upload_mb": curr.MAX_UPLOAD_MB,
+        },
     }
 
 
@@ -229,30 +245,60 @@ def list_providers() -> Dict[str, Any]:
     "/models",
     summary="List available DeAPI image-to-video models and supported parameter schemas",
 )
-async def list_models(refresh: bool = Query(False)) -> Dict[str, Any]:
+async def list_models(refresh: bool = Query(False)):
     curr = get_settings()
-    client = DeapiAsyncClient(api_key=curr.DEAPI_API_KEY, base_url=curr.DEAPI_BASE_URL)
-    error_note: Optional[str] = None
-    source = "reference_schema"
-    models = list(REFERENCE_IMG2VIDEO_MODELS)
+    if not curr.DEAPI_API_KEY:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "is_live": False,
+                "source": "unconfigured",
+                "deapi_configured": False,
+                "default_model": curr.DEAPI_DEFAULT_MODEL,
+                "error": "DEAPI_API_KEY is not configured on the server. Add DEAPI_API_KEY in .env or environment variables.",
+                "models": [],
+            },
+        )
 
+    client = DeapiAsyncClient(api_key=curr.DEAPI_API_KEY, base_url=curr.DEAPI_BASE_URL)
     try:
         models, source = await client.list_img2video_models(force_refresh=refresh)
+        return {
+            "is_live": source == "live",
+            "source": source,
+            "deapi_configured": True,
+            "default_model": curr.DEAPI_DEFAULT_MODEL,
+            "error": None,
+            "models": [m.to_dict() for m in models],
+        }
     except DeapiError as exc:
         error_note = redact_secrets(str(exc))
-        logger.warning("DeAPI /models fetch failed, serving reference schema: %s", error_note)
+        logger.warning("DeAPI /models fetch failed: %s", error_note)
+        return JSONResponse(
+            status_code=exc.status_code or status.HTTP_502_BAD_GATEWAY,
+            content={
+                "is_live": False,
+                "source": "error",
+                "deapi_configured": True,
+                "default_model": curr.DEAPI_DEFAULT_MODEL,
+                "error": error_note,
+                "models": [],
+            },
+        )
     except Exception as exc:
         error_note = redact_secrets(f"Could not reach DeAPI models endpoint: {type(exc).__name__}")
         logger.warning("Unexpected DeAPI /models error: %s", error_note)
-
-    return {
-        "is_live": source == "live",
-        "source": source,
-        "deapi_configured": bool(curr.DEAPI_API_KEY),
-        "default_model": curr.DEAPI_DEFAULT_MODEL,
-        "error": error_note,
-        "models": [m.to_dict() for m in models],
-    }
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={
+                "is_live": False,
+                "source": "error",
+                "deapi_configured": True,
+                "default_model": curr.DEAPI_DEFAULT_MODEL,
+                "error": error_note,
+                "models": [],
+            },
+        )
 
 
 @app.get(
@@ -466,6 +512,7 @@ def get_job(job_id: str, db: Session = Depends(get_db)) -> JobDetailResponse:
         settings=_parse_job_settings_dict(job.settings_json),
         error=job.error,
         output_url=output_url,
+        clip_urls=[output_url] if output_url else [],
         created_at=job.created_at,
         images=sorted_images,
         per_clip_progress=job.clips,
@@ -621,7 +668,7 @@ if _dist_dir.is_dir():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def serve_spa_fallback(full_path: str):
-        if full_path.startswith(("jobs", "providers", "models", "presets", "health", "docs", "openapi.json", "redoc")):
+        if full_path.startswith(("api", "jobs", "providers", "models", "presets", "health", "docs", "openapi.json", "redoc")):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
         candidate = (_dist_dir / full_path).resolve()
         try:

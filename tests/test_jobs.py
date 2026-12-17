@@ -204,7 +204,7 @@ def test_video_endpoint_states(monkeypatch):
 
 
 def test_providers_models_and_presets_endpoints(monkeypatch):
-    """Verify /providers, /models, and /presets expose DeAPI and real-estate presets accurately."""
+    """Verify /providers, /models, /presets, and /api/* prefix routing behave honestly."""
     monkeypatch.delenv("DEAPI_API_KEY", raising=False)
     from app.config import get_settings
     get_settings.cache_clear()
@@ -215,12 +215,15 @@ def test_providers_models_and_presets_endpoints(monkeypatch):
     prov_ids = {p["id"] for p in prov_data["providers"]}
     assert prov_ids == {"deapi", "ffmpeg"}
 
+    # Missing DEAPI_API_KEY must return honest 503 with empty models (never fake models)
     models_res = client.get("/models")
-    assert models_res.status_code == 200
+    assert models_res.status_code == 503
     models_data = models_res.json()
     assert models_data["is_live"] is False
-    assert models_data["source"] == "reference_schema"
-    assert len(models_data["models"]) >= 4
+    assert models_data["source"] == "unconfigured"
+    assert models_data["deapi_configured"] is False
+    assert models_data["models"] == []
+    assert "DEAPI_API_KEY" in (models_data["error"] or "")
 
     presets_res = client.get("/presets")
     assert presets_res.status_code == 200
@@ -230,6 +233,14 @@ def test_providers_models_and_presets_endpoints(monkeypatch):
     assert "cinematic_room_reveal" in preset_ids
     assert "exterior_reveal" in preset_ids
     assert "garden_landscape_reveal" in preset_ids
+
+    # Verify /api/* paths work identically
+    api_health = client.get("/api/health")
+    assert api_health.status_code == 200
+    assert api_health.json()["runtime"] == "python-fastapi"
+    assert client.get("/api/providers").status_code == 200
+    assert client.get("/api/presets").status_code == 200
+    assert client.get("/api/models").status_code == 503
 
 
 def test_create_job_deapi_without_key_returns_400(monkeypatch):

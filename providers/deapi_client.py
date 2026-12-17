@@ -621,16 +621,14 @@ class DeapiAsyncClient:
     ) -> Tuple[List[DeapiModelSpec], str]:
         """
         Fetches img2video models dynamically from GET /api/v2/models when DEAPI_API_KEY is set.
-        Returns `(models, source)` where `source` is `'live'` or `'reference_schema'`.
+        Raises DeapiError if DEAPI_API_KEY is missing or if DeAPI returns an error.
         """
-        if not self.api_key:
-            return list(REFERENCE_IMG2VIDEO_MODELS), "reference_schema"
+        headers = self._headers()
 
         now = time.time()
         if not force_refresh and self._models_cache and now < self._models_cache_expires_at:
             return list(self._models_cache), "live"
 
-        headers = self._headers()
         collected: List[DeapiModelSpec] = []
         page = 1
 
@@ -664,9 +662,8 @@ class DeapiAsyncClient:
         if collected:
             DeapiAsyncClient._models_cache = collected
             DeapiAsyncClient._models_cache_expires_at = now + cache_ttl_s
-            return list(collected), "live"
 
-        return list(REFERENCE_IMG2VIDEO_MODELS), "reference_schema"
+        return list(collected), "live"
 
     async def get_model_spec(self, model_slug: str) -> Optional[DeapiModelSpec]:
         """Resolves a DeapiModelSpec by slug from live catalog (or reference fallback if unauthenticated)."""

@@ -120,6 +120,18 @@ async def test_deapi_model_discovery_and_parameter_snapping(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_deapi_models_without_key_raises_401(monkeypatch):
+    """Verify list_img2video_models refuses to return fake models when DEAPI_API_KEY is unset."""
+    monkeypatch.delenv("DEAPI_API_KEY", raising=False)
+    get_settings.cache_clear()
+    client = DeapiAsyncClient(api_key="")
+    with pytest.raises(DeapiError) as exc:
+        await client.list_img2video_models()
+    assert exc.value.status_code == 401
+    assert exc.value.error_code == "missing_key"
+
+
+@pytest.mark.asyncio
 @respx.mock
 async def test_deapi_provider_mocked_success_with_progress(dummy_image, tmp_path, monkeypatch):
     """Verify full DeAPI image-to-video lifecycle: models -> animations -> poll -> MP4 download."""

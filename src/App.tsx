@@ -40,12 +40,19 @@ export function App() {
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [completedJob, setCompletedJob] = useState<JobDetail | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [restoringJob, setRestoringJob] = useState<boolean>(false);
 
   useEffect(() => {
     fetchHealth()
-      .then((data) => setHealth(data))
-      .catch((err) => console.warn('Health check error:', err));
+      .then((data) => {
+        setHealth(data);
+        setHealthError(null);
+      })
+      .catch((err) => {
+        console.warn('Health check error:', err);
+        setHealthError(err instanceof Error ? err.message : 'Backend API unreachable.');
+      });
 
     const savedJobId = readPersistedJobId();
     if (savedJobId) {
@@ -53,7 +60,7 @@ export function App() {
       fetchJob(savedJobId)
         .then((job) => {
           setActiveJobId(job.id);
-          if (job.status === 'completed' && job.output_url) {
+          if (job.status === 'completed' && (job.output_url || (job.clip_urls && job.clip_urls.length > 0))) {
             setCompletedJob(job);
             setCurrentScreen('result');
           } else {
@@ -89,6 +96,8 @@ export function App() {
     setCurrentScreen('upload');
   };
 
+  const isServerless = Boolean(health?.capabilities?.serverless);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       {/* Top Navigation Bar */}
@@ -118,32 +127,49 @@ export function App() {
                   className={`hidden sm:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
                     health.deapi_configured
                       ? 'bg-blue-50 text-blue-700 border-blue-200'
-                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>{health.deapi_configured ? 'DeAPI Connected' : 'DeAPI Key Unset'}</span>
                 </div>
-                <div
-                  className={`hidden md:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
-                    health.ffmpeg_available
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-amber-50 text-amber-700 border-amber-200'
-                  }`}
-                  title={`Default Engine: ${health.provider}`}
-                >
-                  {health.ffmpeg_available ? (
-                    <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                  ) : (
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                  )}
-                  <span>{health.ffmpeg_available ? 'FFmpeg Ready' : 'FFmpeg Missing'}</span>
-                </div>
+                {!isServerless ? (
+                  <div
+                    className={`hidden md:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
+                      health.ffmpeg_available
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-amber-50 text-amber-700 border-amber-200'
+                    }`}
+                    title={`Default Engine: ${health.provider}`}
+                  >
+                    {health.ffmpeg_available ? (
+                      <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                    )}
+                    <span>{health.ffmpeg_available ? 'FFmpeg Ready' : 'FFmpeg Missing'}</span>
+                  </div>
+                ) : (
+                  <div
+                    className="hidden md:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border bg-slate-100 text-slate-700 border-slate-200"
+                    title="Vercel Serverless API connected"
+                  >
+                    <CheckCircle className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Serverless API</span>
+                  </div>
+                )}
               </>
             )}
           </div>
         </div>
       </header>
+
+      {/* Backend Connectivity Alert */}
+      {healthError && (
+        <div className="bg-red-50 border-b border-red-200 px-4 py-2.5 text-xs text-red-800 text-center">
+          <strong>Backend Connection Issue:</strong> {healthError}
+        </div>
+      )}
 
       {/* Main Screen Content */}
       <main className="flex-1">
@@ -153,16 +179,23 @@ export function App() {
           </div>
         ) : (
           <>
-            {currentScreen === 'upload' && <UploadScreen onJobStarted={handleJobStarted} />}
+            {currentScreen === 'upload' && (
+              <UploadScreen health={health} onJobStarted={handleJobStarted} />
+            )}
             {currentScreen === 'job' && activeJobId && (
               <JobProgressScreen
                 jobId={activeJobId}
+                health={health}
                 onCompleted={handleJobCompleted}
                 onBackToUpload={handleNewWalkthrough}
               />
             )}
             {currentScreen === 'result' && completedJob && (
-              <VideoResultScreen job={completedJob} onNewWalkthrough={handleNewWalkthrough} />
+              <VideoResultScreen
+                job={completedJob}
+                health={health}
+                onNewWalkthrough={handleNewWalkthrough}
+              />
             )}
           </>
         )}
