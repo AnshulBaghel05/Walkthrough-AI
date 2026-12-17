@@ -30,19 +30,24 @@ class ClipResponse(BaseModel):
     fallback_used: Optional[str] = None
     remote_request_id: Optional[str] = None
     remote_progress: Optional[float] = None
+    remote_result_url: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class JobDetailResponse(BaseModel):
     id: str
+    jobId: Optional[str] = None
     status: str
     provider: str
     model: Optional[str] = None
     settings: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     output_url: Optional[str] = None
+    videoUrl: Optional[str] = None
+    thumbnailUrl: Optional[str] = None
     clip_urls: List[str] = Field(default_factory=list)
+    result_urls: List[str] = Field(default_factory=list)
     created_at: datetime
     images: List[ImageResponse] = Field(default_factory=list)
     per_clip_progress: List[ClipResponse] = Field(default_factory=list)

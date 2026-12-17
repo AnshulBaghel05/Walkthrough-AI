@@ -20,6 +20,43 @@ DEAPI_MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB official DeAPI image cap
 DEAPI_MIN_IMAGE_PX = 64
 DEAPI_MAX_IMAGE_PX = 5000
 
+
+def extract_deapi_result_url(
+    data: Optional[Dict[str, Any]],
+    raw_body: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """Extracts the generated video URL from DeAPI v2 job response structures."""
+    candidates: List[Any] = []
+    for source in (data, raw_body):
+        if not isinstance(source, dict):
+            continue
+        candidates.extend(
+            [
+                source.get("result_url"),
+                source.get("video_url"),
+                source.get("output_url"),
+                source.get("url"),
+            ]
+        )
+        output = source.get("output")
+        if isinstance(output, str):
+            candidates.append(output)
+        elif isinstance(output, dict):
+            candidates.extend([output.get("url"), output.get("video_url"), output.get("result_url")])
+        results = source.get("results")
+        if isinstance(results, list) and results:
+            first = results[0]
+            if isinstance(first, str):
+                candidates.append(first)
+            elif isinstance(first, dict):
+                candidates.extend([first.get("url"), first.get("result_url"), first.get("video_url")])
+
+    for val in candidates:
+        if isinstance(val, str) and val.strip().startswith(("http://", "https://")):
+            return val.strip()
+    return None
+
+
 _ASPECT_RATIO_MAP: Dict[str, Tuple[int, int]] = {
     "16:9": (16, 9),
     "9:16": (9, 16),
@@ -748,7 +785,7 @@ class DeapiAsyncClient:
             return str(request_id)
 
     async def get_job_status(self, request_id: str) -> Dict[str, Any]:
-        """Calls `GET /api/v2/jobs/{request_id}` and returns `data` dictionary."""
+        """Calls `GET /api/v2/jobs/{request_id}` and returns normalized `data` dictionary."""
         headers = self._headers()
         async with httpx.AsyncClient(timeout=self.timeout_s) as client:
             resp = await client.get(
@@ -758,7 +795,12 @@ class DeapiAsyncClient:
             if resp.is_error:
                 raise parse_deapi_http_error(resp)
             body = resp.json()
-            return dict(body.get("data") or {})
+            data = dict(body.get("data") or (body if isinstance(body, dict) else {}))
+            if not data.get("result_url"):
+                extracted = extract_deapi_result_url(data, body if isinstance(body, dict) else None)
+                if extracted:
+                    data["result_url"] = extracted
+            return data
 
     async def poll_until_done(
         self,
@@ -791,9 +833,12 @@ class DeapiAsyncClient:
                     continue
                 raise
 
-            job_status = str(data.get("status") or "").lower()
+            job_status = str(data.get("status") or "").strip().lower()
             raw_progress = data.get("progress")
-            progress_val = float(raw_progress) if raw_progress is not None else 0.0
+            try:
+                progress_val = float(str(raw_progress).rstrip("%")) if raw_progress is not None else 0.0
+            except (TypeError, ValueError):
+                progress_val = 0.0
 
             if progress_callback and progress_val != last_progress:
                 last_progress = progress_val
@@ -801,28 +846,31 @@ class DeapiAsyncClient:
                 if asyncio.iscoroutine(maybe_coro):
                     await maybe_coro
 
-            if job_status == "done":
-                result_url = data.get("result_url")
+            if job_status in ("done", "completed", "finished", "succeeded", "success"):
+                result_url = data.get("result_url") or extract_deapi_result_url(data)
                 if not result_url:
                     raise DeapiError(
-                        f"DeAPI job {request_id} completed with status 'done' but returned no result_url.",
+                        f"DeAPI job {request_id} completed with status '{job_status}' but returned no result_url.",
                         status_code=502,
                         retryable=False,
                     )
+                data["result_url"] = result_url
                 if progress_callback:
                     maybe_coro = progress_callback(request_id, 100.0)
                     if asyncio.iscoroutine(maybe_coro):
                         await maybe_coro
                 return data
 
-            if job_status == "error":
+            if job_status in ("error", "failed", "cancelled", "canceled", "rejected"):
                 error_code = data.get("error_code")
-                error_reason = data.get("error_reason") or "PROCESSING_FAILED"
+                error_reason = data.get("error_reason") or data.get("message") or (
+                    "JOB_CANCELLED" if job_status in ("cancelled", "canceled") else "PROCESSING_FAILED"
+                )
                 retryable = bool(data.get("retryable", False))
                 refunded = data.get("refunded")
                 refund_note = " (credits refunded)" if refunded else ""
                 raise DeapiError(
-                    f"DeAPI job {request_id} failed ({error_code or 'ERROR'}: {error_reason}){refund_note}.",
+                    f"DeAPI job {request_id} failed ({error_code or job_status.upper()}: {error_reason}){refund_note}.",
                     status_code=502 if retryable else 422,
                     error_code=str(error_code or error_reason),
                     retryable=retryable,

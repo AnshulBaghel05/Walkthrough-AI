@@ -205,24 +205,42 @@ test('serverless DeAPI end-to-end flow: models -> POST /api/jobs -> poll -> SSRF
     const tamperedRes = await fetch(`${baseUrl}/api/jobs/${job_id}tamper`);
     assert.equal(tamperedRes.status, 404);
 
-    // 5. Poll job returns completed with 2 clip_urls
+    // 5. Poll job returns completed with normalized jobId, videoUrl, result_urls, and 2 clip_urls
     const pollRes = await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(job_id)}`);
     assert.equal(pollRes.status, 200);
     const jobDetail = (await pollRes.json()) as {
+      id: string;
+      jobId: string;
       status: string;
+      videoUrl: string | null;
+      thumbnailUrl: string | null;
       clip_urls: string[];
-      per_clip_progress: Array<{ status: string; remote_request_id: string }>;
+      result_urls: string[];
+      per_clip_progress: Array<{ status: string; remote_request_id: string; remote_result_url: string | null }>;
     };
     assert.equal(jobDetail.status, 'completed');
+    assert.equal(jobDetail.jobId, jobDetail.id);
+    assert.equal(jobDetail.videoUrl, 'https://cdn.example.com/clip1.mp4');
+    assert.equal(jobDetail.thumbnailUrl, null);
     assert.equal(jobDetail.clip_urls.length, 2);
+    assert.deepEqual(jobDetail.result_urls, [
+      'https://cdn.example.com/clip1.mp4',
+      'https://cdn.example.com/clip1.mp4',
+    ]);
     assert.equal(jobDetail.per_clip_progress[0].remote_request_id, 'deapi-req-001');
+    assert.equal(jobDetail.per_clip_progress[0].remote_result_url, 'https://cdn.example.com/clip1.mp4');
 
-    // 6. Stream MP4 video through /api/jobs/:id/video
+    // 6. Stream MP4 video inline through /api/jobs/:id/video and attachment with ?download=1
     const videoRes = await fetch(`${baseUrl}${jobDetail.clip_urls[0]}`);
     assert.equal(videoRes.status, 200);
     assert.equal(videoRes.headers.get('content-type'), 'video/mp4');
+    assert.match(videoRes.headers.get('content-disposition') || '', /^inline;/);
     const videoBytes = await videoRes.text();
     assert.equal(videoBytes, 'mock-vercel-mp4-stream');
+
+    const dlRes = await fetch(`${baseUrl}${jobDetail.clip_urls[0]}&download=1`);
+    assert.equal(dlRes.status, 200);
+    assert.match(dlRes.headers.get('content-disposition') || '', /^attachment;/);
   } finally {
     globalThis.fetch = prevFetch;
     server.close();
@@ -230,5 +248,129 @@ test('serverless DeAPI end-to-end flow: models -> POST /api/jobs -> poll -> SSRF
     else delete process.env.DEAPI_API_KEY;
     if (prevBase !== undefined) process.env.DEAPI_BASE_URL = prevBase;
     else delete process.env.DEAPI_BASE_URL;
+  }
+});
+
+test('serverless handles completed/cancelled status variants and VERCEL=1 large-video 307 redirect', async () => {
+  const prevKey = process.env.DEAPI_API_KEY;
+  const prevBase = process.env.DEAPI_BASE_URL;
+  const prevVercel = process.env.VERCEL;
+  const prevFetch = globalThis.fetch;
+
+  process.env.DEAPI_API_KEY = 'sk-dp-unit-secret-key';
+  process.env.DEAPI_BASE_URL = 'https://mock-deapi.example.com';
+  process.env.VERCEL = '1';
+  invalidateServerlessModelCache();
+
+  let pollMode: 'completed_alt' | 'cancelled' = 'completed_alt';
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.startsWith('http://127.0.0.1:')) {
+      return prevFetch(input, init);
+    }
+    if (url.startsWith('https://mock-deapi.example.com/api/v2/models')) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              slug: 'Ltx2_5_22B_Dist_INT8',
+              name: 'LTX-2.5 22B Distilled INT8',
+              status: 'standard_model',
+              inference_types: ['img2video'],
+              info: {
+                limits: { min_width: 256, max_width: 1280, min_height: 256, max_height: 1280, dimension_multiple: 32, min_frames: 25, max_frames: 241, min_fps: 24, max_fps: 24 },
+                features: { supports_steps: true },
+                defaults: { width: 768, height: 448, frames: 97, fps: 24 },
+              },
+            },
+          ],
+          meta: { last_page: 1 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://mock-deapi.example.com/api/v2/videos/animations') {
+      return new Response(
+        JSON.stringify({ data: { request_id: 'deapi-req-large' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://mock-deapi.example.com/api/v2/jobs/deapi-req-large') {
+      if (pollMode === 'cancelled') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              status: 'cancelled',
+              progress: '0%',
+              refunded: true,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            status: 'completed',
+            progress: '100%',
+            video_url: 'https://cdn.example.com/large-walkthrough.mp4',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://cdn.example.com/large-walkthrough.mp4') {
+      return new Response(new Uint8Array(16), {
+        status: 200,
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Length': String(6 * 1024 * 1024),
+        },
+      });
+    }
+    return new Response('Not mocked', { status: 404 });
+  }) as typeof fetch;
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const form = new FormData();
+    form.append('files', new Blob([new Uint8Array(makeMinimalPng(256, 256))], { type: 'image/png' }), 'room.png');
+    form.append('provider', 'deapi');
+    const createRes = await fetch(`${baseUrl}/api/jobs`, { method: 'POST', body: form });
+    assert.equal(createRes.status, 201);
+    const { job_id } = (await createRes.json()) as { job_id: string };
+
+    // Alternate status='completed' + string progress='100%' + video_url normalized properly
+    const pollOk = await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(job_id)}`);
+    assert.equal(pollOk.status, 200);
+    const okJson = (await pollOk.json()) as { status: string; videoUrl: string };
+    assert.equal(okJson.status, 'completed');
+    assert.equal(okJson.videoUrl, 'https://cdn.example.com/large-walkthrough.mp4');
+
+    // On VERCEL=1, files > 3.8 MB redirect (307) directly to DeAPI CDN to avoid 4.5 MB Lambda cap
+    const videoRedirectRes = await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(job_id)}/video?clip=0`, {
+      redirect: 'manual',
+    });
+    assert.equal(videoRedirectRes.status, 307);
+    assert.equal(videoRedirectRes.headers.get('location'), 'https://cdn.example.com/large-walkthrough.mp4');
+
+    // Cancelled status from DeAPI surfaces clearly as failed job
+    pollMode = 'cancelled';
+    const pollCancelled = await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(job_id)}`);
+    assert.equal(pollCancelled.status, 200);
+    const cancelledJson = (await pollCancelled.json()) as { status: string; error: string };
+    assert.equal(cancelledJson.status, 'failed');
+    assert.match(cancelledJson.error, /JOB_CANCELLED/);
+  } finally {
+    globalThis.fetch = prevFetch;
+    server.close();
+    if (prevKey !== undefined) process.env.DEAPI_API_KEY = prevKey;
+    else delete process.env.DEAPI_API_KEY;
+    if (prevBase !== undefined) process.env.DEAPI_BASE_URL = prevBase;
+    else delete process.env.DEAPI_BASE_URL;
+    if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
+    else delete process.env.VERCEL;
   }
 });

@@ -122,17 +122,22 @@ export interface ClipDetail {
   fallback_used?: string | null;
   remote_request_id?: string | null;
   remote_progress?: number | null;
+  remote_result_url?: string | null;
 }
 
 export interface JobDetail {
   id: string;
+  jobId?: string;
   status: 'queued' | 'processing' | 'completed' | 'failed';
   provider: string;
   model?: string | null;
   settings?: Record<string, unknown> | null;
   error: string | null;
   output_url: string | null;
+  videoUrl?: string | null;
+  thumbnailUrl?: string | null;
   clip_urls?: string[];
+  result_urls?: string[];
   created_at: string;
   images: ImageDetail[];
   per_clip_progress: ClipDetail[];
@@ -427,4 +432,13 @@ export async function retryJob(jobId: string): Promise<void> {
 export function getVideoUrl(jobId: string, clipIndex?: number): string {
   const suffix = clipIndex !== undefined ? `?clip=${clipIndex}` : '';
   return getUrl(`/jobs/${encodeURIComponent(jobId)}/video${suffix}`);
+}
+
+export function getVideoDownloadUrl(jobId: string, clipIndex?: number): string {
+  const params = new URLSearchParams();
+  if (clipIndex !== undefined) {
+    params.set('clip', String(clipIndex));
+  }
+  params.set('download', '1');
+  return getUrl(`/jobs/${encodeURIComponent(jobId)}/video?${params.toString()}`);
 }

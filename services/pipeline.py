@@ -163,6 +163,19 @@ async def process_single_clip(
                 finally:
                     prog_db.close()
 
+            def on_remote_result(request_id: str, result_url: str) -> None:
+                res_db = SessionLocal()
+                try:
+                    c = res_db.query(Clip).filter(Clip.id == clip_id).first()
+                    if c:
+                        c.remote_request_id = request_id
+                        c.remote_result_url = result_url
+                        res_db.commit()
+                except Exception:
+                    res_db.rollback()
+                finally:
+                    res_db.close()
+
             negative_prompt = job_settings.get("negative_prompt")
             if negative_prompt is None and active_provider_name == "deapi":
                 negative_prompt = DEFAULT_NEGATIVE_PROMPT
@@ -178,6 +191,7 @@ async def process_single_clip(
                 "guidance": job_settings.get("guidance"),
                 "negative_prompt": negative_prompt,
                 "progress_callback": on_remote_progress,
+                "result_callback": on_remote_result,
             }
 
             generated_path: Optional[Path] = None

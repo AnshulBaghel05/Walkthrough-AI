@@ -503,16 +503,21 @@ def get_job(job_id: str, db: Session = Depends(get_db)) -> JobDetailResponse:
 
     output_url = f"/jobs/{job.id}/video" if (job.status == JobStatus.COMPLETED.value and job.output_path) else None
     sorted_images = sorted(job.images, key=lambda x: x.order_index)
+    result_urls = [c.remote_result_url for c in job.clips if getattr(c, "remote_result_url", None)]
 
     return JobDetailResponse(
         id=job.id,
+        jobId=job.id,
         status=job.status,
         provider=job.provider,
         model=job.model,
         settings=_parse_job_settings_dict(job.settings_json),
         error=job.error,
         output_url=output_url,
+        videoUrl=output_url,
+        thumbnailUrl=None,
         clip_urls=[output_url] if output_url else [],
+        result_urls=result_urls,
         created_at=job.created_at,
         images=sorted_images,
         per_clip_progress=job.clips,
@@ -523,7 +528,7 @@ def get_job(job_id: str, db: Session = Depends(get_db)) -> JobDetailResponse:
     "/jobs/{job_id}/video",
     summary="Stream Walkthrough MP4 Video",
 )
-def get_job_video(job_id: str, db: Session = Depends(get_db)):
+def get_job_video(job_id: str, download: bool = Query(False), db: Session = Depends(get_db)):
     _validate_job_id(job_id)
     job = db.query(Job).filter(Job.id == job_id).first()
     if not job:
@@ -555,6 +560,7 @@ def get_job_video(job_id: str, db: Session = Depends(get_db)):
         path=str(resolved_video),
         media_type="video/mp4",
         filename=f"walkthrough_{job.id}.mp4",
+        content_disposition_type="attachment" if download else "inline",
     )
 
 

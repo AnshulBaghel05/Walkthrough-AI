@@ -35,6 +35,7 @@ def _ensure_additive_columns() -> None:
         "clips": [
             ("remote_request_id", "VARCHAR(64)"),
             ("remote_progress", "FLOAT"),
+            ("remote_result_url", "TEXT"),
         ],
     }
 

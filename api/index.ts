@@ -15,16 +15,20 @@ const DEAPI_MIN_IMAGE_PX = 64;
 const DEAPI_MAX_IMAGE_PX = 5000;
 const MODELS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
+function stripWrappingQuotes(val: string): string {
+  return val.trim().replace(/^["']|["']$/g, '').trim();
+}
+
 function getDeapiApiKey(): string {
-  return (process.env.DEAPI_API_KEY || '').trim();
+  return stripWrappingQuotes(process.env.DEAPI_API_KEY || '');
 }
 
 function getDeapiBaseUrl(): string {
-  return (process.env.DEAPI_BASE_URL || 'https://api.deapi.ai').trim().replace(/\/+$/, '');
+  return stripWrappingQuotes(process.env.DEAPI_BASE_URL || 'https://api.deapi.ai').replace(/\/+$/, '');
 }
 
 function getDefaultModel(): string {
-  return (process.env.DEAPI_DEFAULT_MODEL || 'Ltx2_5_22B_Dist_INT8').trim();
+  return stripWrappingQuotes(process.env.DEAPI_DEFAULT_MODEL || 'Ltx2_5_22B_Dist_INT8');
 }
 
 function getSigningSecret(): string {
@@ -830,13 +834,67 @@ async function submitDeapiAnimation(params: {
   });
 }
 
+const DONE_STATUSES = new Set(['done', 'completed', 'finished', 'succeeded', 'success']);
+const ERROR_STATUSES = new Set(['error', 'failed', 'cancelled', 'canceled', 'rejected']);
+const PROCESSING_STATUSES = new Set(['processing', 'in_progress', 'running', 'rendering', 'active']);
+
 interface DeapiRemoteJobData {
   status?: string;
-  progress?: number;
+  progress?: number | string;
   result_url?: string;
+  video_url?: string;
+  output_url?: string;
+  url?: string;
+  output?: string | { url?: string; video_url?: string; result_url?: string };
+  results?: Array<string | { url?: string; result_url?: string; video_url?: string }>;
   error_code?: string;
   error_reason?: string;
+  message?: string;
   refunded?: boolean;
+}
+
+function extractDeapiResultUrl(
+  data?: DeapiRemoteJobData | null,
+  rawBody?: Record<string, unknown> | null
+): string | undefined {
+  const candidates: unknown[] = [];
+  for (const src of [data as Record<string, unknown> | undefined, rawBody]) {
+    if (!src || typeof src !== 'object') continue;
+    candidates.push(src.result_url, src.video_url, src.output_url, src.url);
+    if (typeof src.output === 'string') {
+      candidates.push(src.output);
+    } else if (src.output && typeof src.output === 'object') {
+      const outObj = src.output as Record<string, unknown>;
+      candidates.push(outObj.url, outObj.video_url, outObj.result_url);
+    }
+    if (Array.isArray(src.results) && src.results.length > 0) {
+      const first = src.results[0];
+      if (typeof first === 'string') {
+        candidates.push(first);
+      } else if (first && typeof first === 'object') {
+        const firstObj = first as Record<string, unknown>;
+        candidates.push(firstObj.url, firstObj.result_url, firstObj.video_url);
+      }
+    }
+  }
+  for (const item of candidates) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+        return trimmed;
+      }
+    }
+  }
+  return undefined;
+}
+
+function parseRemoteProgress(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string') {
+    const num = Number(raw.replace('%', '').trim());
+    if (Number.isFinite(num)) return num;
+  }
+  return 0;
 }
 
 async function fetchDeapiJobStatus(requestId: string): Promise<DeapiRemoteJobData> {
@@ -862,8 +920,13 @@ async function fetchDeapiJobStatus(requestId: string): Promise<DeapiRemoteJobDat
     throw await parseDeapiErrorResponse(resp);
   }
 
-  const body = (await resp.json()) as { data?: DeapiRemoteJobData };
-  return body.data || {};
+  const body = (await resp.json()) as Record<string, unknown>;
+  const data = ((body.data && typeof body.data === 'object' ? body.data : body) || {}) as DeapiRemoteJobData;
+  const extractedUrl = extractDeapiResultUrl(data, body);
+  if (extractedUrl && !data.result_url) {
+    data.result_url = extractedUrl;
+  }
+  return data;
 }
 
 // ---------------------------------------------------------------------------
@@ -1252,8 +1315,7 @@ apiRouter.post('/jobs', (req: Request, res: Response, next: NextFunction) => {
       clips.push({
         r: submitted.requestId,
         p: scenePreset,
-        ...(sceneCustom ? { cp: sceneCustom.slice(0, 140) } : {}),
-        n: item.filename.slice(0, 60),
+        n: item.filename.slice(0, 24),
       });
     }
 
@@ -1262,7 +1324,6 @@ apiRouter.post('/jobs', (req: Request, res: Response, next: NextFunction) => {
       c: new Date().toISOString(),
       m: actualModelUsed,
       s: {
-        model: actualModelUsed,
         aspect_ratio: body.aspect_ratio,
         width: resolvedParams.width,
         height: resolvedParams.height,
@@ -1334,13 +1395,30 @@ apiRouter.get('/jobs/:jobId', async (req: Request, res: Response) => {
           fallback_used: null,
           remote_request_id: clip.r,
           remote_progress: null,
+          remote_result_url: null,
         };
       }
 
-      const remoteStatus = String(result.data.status || '').toLowerCase();
-      const rawProgress = typeof result.data.progress === 'number' ? result.data.progress : 0;
+      const remoteStatus = String(result.data.status || '').trim().toLowerCase();
+      const rawProgress = parseRemoteProgress(result.data.progress);
+      const extractedUrl = extractDeapiResultUrl(result.data) || null;
 
-      if (remoteStatus === 'done') {
+      if (DONE_STATUSES.has(remoteStatus)) {
+        if (!extractedUrl) {
+          return {
+            id: `clip-${idx}`,
+            job_id: jobId,
+            image_id: `scene-${idx}`,
+            status: 'failed' as const,
+            path: null,
+            error: `DeAPI job ${clip.r} completed without a video result URL.`,
+            provider_used: 'deapi',
+            fallback_used: null,
+            remote_request_id: clip.r,
+            remote_progress: rawProgress,
+            remote_result_url: null,
+          };
+        }
         return {
           id: `clip-${idx}`,
           job_id: jobId,
@@ -1352,11 +1430,16 @@ apiRouter.get('/jobs/:jobId', async (req: Request, res: Response) => {
           fallback_used: null,
           remote_request_id: clip.r,
           remote_progress: 100,
+          remote_result_url: extractedUrl,
         };
       }
 
-      if (remoteStatus === 'error') {
-        const reason = result.data.error_reason || result.data.error_code || 'PROCESSING_FAILED';
+      if (ERROR_STATUSES.has(remoteStatus)) {
+        const reason =
+          result.data.error_reason ||
+          result.data.error_code ||
+          result.data.message ||
+          (remoteStatus.startsWith('cancel') ? 'JOB_CANCELLED' : 'PROCESSING_FAILED');
         const refundedNote = result.data.refunded ? ' (credits refunded)' : '';
         return {
           id: `clip-${idx}`,
@@ -1369,11 +1452,11 @@ apiRouter.get('/jobs/:jobId', async (req: Request, res: Response) => {
           fallback_used: null,
           remote_request_id: clip.r,
           remote_progress: rawProgress,
+          remote_result_url: null,
         };
       }
 
-      const isGenerating =
-        remoteStatus === 'processing' || remoteStatus === 'in_progress' || rawProgress > 0;
+      const isGenerating = PROCESSING_STATUSES.has(remoteStatus) || rawProgress > 0;
       return {
         id: `clip-${idx}`,
         job_id: jobId,
@@ -1385,13 +1468,17 @@ apiRouter.get('/jobs/:jobId', async (req: Request, res: Response) => {
         fallback_used: null,
         remote_request_id: clip.r,
         remote_progress: rawProgress,
+        remote_result_url: null,
       };
     });
 
     const failedClips = perClipProgress.filter((c) => c.status === 'failed');
     const allCompleted = perClipProgress.every((c) => c.status === 'completed');
+    const anyGenerating = perClipProgress.some((c) => c.status === 'generating' || c.status === 'completed');
 
-    let overallStatus: 'queued' | 'processing' | 'completed' | 'failed' = 'processing';
+    let overallStatus: 'queued' | 'processing' | 'completed' | 'failed' = anyGenerating
+      ? 'processing'
+      : 'queued';
     let jobError: string | null = null;
     if (failedClips.length > 0) {
       overallStatus = 'failed';
@@ -1403,16 +1490,23 @@ apiRouter.get('/jobs/:jobId', async (req: Request, res: Response) => {
     const clipUrls = allCompleted
       ? payload.k.map((_, idx) => `/api/jobs/${jobId}/video?clip=${idx}`)
       : [];
+    const resultUrls = allCompleted
+      ? perClipProgress.map((c) => c.remote_result_url).filter((u): u is string => Boolean(u))
+      : [];
 
     res.status(200).json({
       id: jobId,
+      jobId,
       status: overallStatus,
       provider: 'deapi',
       model: payload.m,
       settings: payload.s,
       error: jobError,
       output_url: allCompleted ? `/api/jobs/${jobId}/video?clip=0` : null,
+      videoUrl: allCompleted ? (resultUrls[0] || `/api/jobs/${jobId}/video?clip=0`) : null,
+      thumbnailUrl: null,
       clip_urls: clipUrls,
+      result_urls: resultUrls,
       created_at: payload.c,
       images,
       per_clip_progress: perClipProgress,
@@ -1443,21 +1537,24 @@ apiRouter.get('/jobs/:jobId/video', async (req: Request, res: Response) => {
   }
 
   const clip = payload.k[rawClip];
+  const forceDownload = String(req.query.download || '') === '1';
 
   try {
     const jobData = await fetchDeapiJobStatus(clip.r);
-    if (String(jobData.status || '').toLowerCase() !== 'done') {
+    const remoteStatus = String(jobData.status || '').trim().toLowerCase();
+    if (!DONE_STATUSES.has(remoteStatus)) {
       res.status(400).json({
         detail: `Video is not ready. Current DeAPI job status is '${jobData.status || 'pending'}'.`,
       });
       return;
     }
-    if (!jobData.result_url) {
-      res.status(502).json({ detail: 'DeAPI reported job done without a result_url.' });
+    const resolvedResultUrl = extractDeapiResultUrl(jobData);
+    if (!resolvedResultUrl) {
+      res.status(502).json({ detail: 'DeAPI reported job done without a valid video result_url.' });
       return;
     }
 
-    let currentUrl = assertSafeVideoResultUrl(jobData.result_url);
+    let currentUrl = assertSafeVideoResultUrl(resolvedResultUrl);
     const forwardHeaders: Record<string, string> = {};
     if (typeof req.headers.range === 'string') {
       forwardHeaders.Range = req.headers.range;
@@ -1486,8 +1583,24 @@ apiRouter.get('/jobs/:jobId/video', async (req: Request, res: Response) => {
 
     if (!upstream.ok && upstream.status !== 206) {
       res.status(502).json({
-        detail: `Failed to stream generated clip from DeAPI CDN (HTTP ${upstream.status}).`,
+        detail: `Failed to retrieve generated clip from DeAPI CDN (HTTP ${upstream.status}).`,
       });
+      return;
+    }
+
+    const contentLengthHeader = upstream.headers.get('content-length');
+    const contentLengthNum = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+    const isVercelServerless = Boolean(process.env.VERCEL);
+    const SERVERLESS_SAFE_STREAM_BYTES = 3.8 * 1024 * 1024;
+
+    // Vercel serverless functions reject response bodies > 4.5 MB with FUNCTION_PAYLOAD_TOO_LARGE.
+    // Redirect cleanly to the fresh HTTPS result_url so browser <video> / downloads stream directly with 206 ranges.
+    if (
+      isVercelServerless &&
+      (!Number.isFinite(contentLengthNum) || contentLengthNum > SERVERLESS_SAFE_STREAM_BYTES)
+    ) {
+      await upstream.body?.cancel().catch(() => undefined);
+      res.redirect(307, currentUrl.toString());
       return;
     }
 
@@ -1495,12 +1608,11 @@ apiRouter.get('/jobs/:jobId/video', async (req: Request, res: Response) => {
     res.setHeader('Content-Type', upstream.headers.get('content-type') || 'video/mp4');
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="walkthrough_scene_${rawClip + 1}.mp4"`
+      `${forceDownload ? 'attachment' : 'inline'}; filename="walkthrough_scene_${rawClip + 1}.mp4"`
     );
     const acceptRanges = upstream.headers.get('accept-ranges') || 'bytes';
     res.setHeader('Accept-Ranges', acceptRanges);
-    const contentLength = upstream.headers.get('content-length');
-    if (contentLength) res.setHeader('Content-Length', contentLength);
+    if (contentLengthHeader) res.setHeader('Content-Length', contentLengthHeader);
     const contentRange = upstream.headers.get('content-range');
     if (contentRange) res.setHeader('Content-Range', contentRange);
 

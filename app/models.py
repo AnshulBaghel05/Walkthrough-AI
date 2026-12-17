@@ -78,6 +78,7 @@ class Clip(Base):
     fallback_used = Column(String(64), nullable=True)
     remote_request_id = Column(String(64), nullable=True)
     remote_progress = Column(Float, nullable=True)
+    remote_result_url = Column(Text, nullable=True)
 
     job = relationship("Job", back_populates="clips")
     image = relationship("Image", back_populates="clips")

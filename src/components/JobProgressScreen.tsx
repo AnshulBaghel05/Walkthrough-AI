@@ -28,40 +28,80 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState<boolean>(false);
   const pollTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const completedRef = useRef<boolean>(false);
+  const consecutiveErrorsRef = useRef<number>(0);
 
   const stopPolling = () => {
-    if (pollTimerRef.current) {
-      clearInterval(pollTimerRef.current);
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
     }
   };
 
-  const poll = async () => {
+  const scheduleNextPoll = () => {
+    stopPolling();
+    if (!mountedRef.current || completedRef.current) return;
+    pollTimerRef.current = window.setTimeout(() => {
+      void runPollLoop();
+    }, 2500);
+  };
+
+  const runPollLoop = async () => {
+    if (!mountedRef.current || completedRef.current) return;
     try {
       const data = await fetchJob(jobId);
+      if (!mountedRef.current || completedRef.current) return;
+
+      consecutiveErrorsRef.current = 0;
+      setErrorMsg(null);
       setJob(data);
 
       if (data.status === 'completed') {
+        const hasPlayableVideo = Boolean(
+          data.output_url ||
+            data.videoUrl ||
+            (data.clip_urls && data.clip_urls.length > 0) ||
+            (data.result_urls && data.result_urls.length > 0) ||
+            data.per_clip_progress.some((c) => Boolean(c.path || c.remote_result_url))
+        );
+        if (hasPlayableVideo) {
+          completedRef.current = true;
+          stopPolling();
+          onCompleted(data);
+          return;
+        }
+        setErrorMsg('Generation completed on DeAPI, but no playable video URL was returned.');
         stopPolling();
-        onCompleted(data);
-      } else if (data.status === 'failed') {
-        stopPolling();
+        return;
       }
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Error fetching job progress.');
-    }
-  };
 
-  const startPolling = () => {
-    stopPolling();
-    pollTimerRef.current = window.setInterval(poll, 2500);
+      if (data.status === 'failed') {
+        stopPolling();
+        return;
+      }
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      consecutiveErrorsRef.current += 1;
+      const msg = err instanceof Error ? err.message : 'Error fetching job progress.';
+      // Keep polling through brief network hiccups; display banner if it persists
+      if (consecutiveErrorsRef.current >= 2) {
+        setErrorMsg(msg);
+      }
+    }
+
+    scheduleNextPoll();
   };
 
   useEffect(() => {
-    poll();
-    startPolling();
+    mountedRef.current = true;
+    completedRef.current = false;
+    consecutiveErrorsRef.current = 0;
+    setErrorMsg(null);
+    void runPollLoop();
 
     return () => {
+      mountedRef.current = false;
       stopPolling();
     };
   }, [jobId]);
@@ -70,12 +110,14 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
     if (isRetrying) return;
     setIsRetrying(true);
     setErrorMsg(null);
+    completedRef.current = false;
+    consecutiveErrorsRef.current = 0;
+    stopPolling();
     try {
       await retryJob(jobId);
-      await poll();
-      startPolling();
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to retry job.');
+      await runPollLoop();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to retry job.');
     } finally {
       setIsRetrying(false);
     }

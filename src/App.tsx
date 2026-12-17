@@ -24,7 +24,11 @@ function writePersistedJobId(jobId: string | null): void {
     const url = new URL(window.location.href);
     if (jobId) {
       sessionStorage.setItem(ACTIVE_JOB_STORAGE_KEY, jobId);
-      url.searchParams.set('job', jobId);
+      if (jobId.length <= 1500) {
+        url.searchParams.set('job', jobId);
+      } else {
+        url.searchParams.delete('job');
+      }
     } else {
       sessionStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
       url.searchParams.delete('job');
@@ -60,7 +64,13 @@ export function App() {
       fetchJob(savedJobId)
         .then((job) => {
           setActiveJobId(job.id);
-          if (job.status === 'completed' && (job.output_url || (job.clip_urls && job.clip_urls.length > 0))) {
+          const hasPlayableVideo = Boolean(
+            job.output_url ||
+              job.videoUrl ||
+              (job.clip_urls && job.clip_urls.length > 0) ||
+              (job.result_urls && job.result_urls.length > 0)
+          );
+          if (job.status === 'completed' && hasPlayableVideo) {
             setCompletedJob(job);
             setCurrentScreen('result');
           } else {

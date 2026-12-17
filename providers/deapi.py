@@ -69,6 +69,7 @@ class DeapiVideoProvider(VideoProvider):
         poll_interval_s = float(kwargs.get("poll_interval_s") or settings.DEAPI_POLL_INTERVAL_S)
         max_wait_s = float(kwargs.get("max_wait_s") or settings.DEAPI_MAX_WAIT_S)
         progress_callback: Optional[Callable[[str, float], Any]] = kwargs.get("progress_callback")
+        result_callback: Optional[Callable[[str, str], Any]] = kwargs.get("result_callback")
 
         model_spec = await client.get_model_spec(active_model)
         params = resolve_animation_params(
@@ -133,6 +134,10 @@ class DeapiVideoProvider(VideoProvider):
                 )
 
                 result_url = str(job_data["result_url"])
+                if result_callback:
+                    maybe_res = result_callback(request_id, result_url)
+                    if asyncio.iscoroutine(maybe_res):
+                        await maybe_res
                 saved_path = await client.download_result_video(result_url=result_url, out_path=out_path)
                 logger.info("[DeAPI] Completed scene %d -> %s (request_id=%s)", index + 1, saved_path.name, request_id)
                 return saved_path

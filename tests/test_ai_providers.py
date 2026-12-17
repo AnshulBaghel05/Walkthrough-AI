@@ -458,6 +458,65 @@ def test_prepare_image_for_deapi_enforces_dimensions(tmp_path):
     assert "below DeAPI minimum" in str(exc.value)
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_deapi_normalizes_completed_variants_and_cancelled_status(dummy_image, tmp_path, monkeypatch):
+    """Verify completed/video_url normalization and cancelled terminal error reporting."""
+    monkeypatch.setenv("DEAPI_API_KEY", "sk-dp-valid-key-variants")
+    get_settings.cache_clear()
+
+    respx.get("https://api.deapi.ai/api/v2/models").mock(
+        return_value=httpx.Response(200, json=SAMPLE_MODEL_PAYLOAD)
+    )
+    respx.post("https://api.deapi.ai/api/v2/videos/animations").mock(
+        side_effect=[
+            httpx.Response(200, json={"data": {"request_id": "req-alt-done"}}),
+            httpx.Response(200, json={"data": {"request_id": "req-alt-cancel"}}),
+        ]
+    )
+    respx.get("https://api.deapi.ai/api/v2/jobs/req-alt-done").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "status": "completed",
+                    "progress": "100%",
+                    "video_url": "https://cdn.deapi.ai/alt_clip.mp4",
+                }
+            },
+        )
+    )
+    respx.get("https://cdn.deapi.ai/alt_clip.mp4").mock(
+        return_value=httpx.Response(200, content=b"alt-mp4-bytes")
+    )
+    respx.get("https://api.deapi.ai/api/v2/jobs/req-alt-cancel").mock(
+        return_value=httpx.Response(
+            200,
+            json={"data": {"status": "cancelled", "progress": 0}},
+        )
+    )
+
+    provider = DeapiVideoProvider()
+    clip = await provider.generate_clip(
+        image_path=dummy_image,
+        prompt="dolly",
+        duration_s=3.0,
+        out_path=tmp_path / "alt.mp4",
+        poll_interval_s=0.01,
+    )
+    assert clip.read_bytes() == b"alt-mp4-bytes"
+
+    with pytest.raises(DeapiError) as cancel_exc:
+        await provider.generate_clip(
+            image_path=dummy_image,
+            prompt="dolly",
+            duration_s=3.0,
+            out_path=tmp_path / "cancel.mp4",
+            poll_interval_s=0.01,
+        )
+    assert "JOB_CANCELLED" in str(cancel_exc.value)
+
+
 @pytest.mark.live
 @pytest.mark.asyncio
 async def test_live_deapi_provider(dummy_image, tmp_path):
