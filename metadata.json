@@ -1,0 +1,6 @@
+{
+  "name": "Walkthrough AI",
+  "description": "Transform real estate photos into seamless video walkthrough MP4s with camera motion, room sequencing, and video generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,31 @@
+version: "3.8"
+
+services:
+  walkthrough-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: walkthrough-ai-service
+    ports:
+      - "8000:8000"
+    environment:
+      - VIDEO_PROVIDER=${VIDEO_PROVIDER:-deapi}
+      - DEAPI_API_KEY=${DEAPI_API_KEY:-}
+      - DEAPI_BASE_URL=${DEAPI_BASE_URL:-https://api.deapi.ai}
+      - DEAPI_DEFAULT_MODEL=${DEAPI_DEFAULT_MODEL:-Ltx2_5_22B_Dist_INT8}
+      - DEAPI_POLL_INTERVAL_S=${DEAPI_POLL_INTERVAL_S:-3.0}
+      - DEAPI_MAX_WAIT_S=${DEAPI_MAX_WAIT_S:-360.0}
+      - MAX_UPLOAD_MB=25
+      - MAX_IMAGES=50
+      - MAX_PROVIDER_CLIPS_PER_DAY=1000
+      - STORAGE_DIR=/app/storage
+      - DATABASE_URL=sqlite:////app/storage/walkthrough.db
+    volumes:
+      - ./storage:/app/storage
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
