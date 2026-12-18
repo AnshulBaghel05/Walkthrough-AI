@@ -6,8 +6,9 @@ DEFAULT_NEGATIVE_PROMPT: str = (
 )
 
 GLOBAL_WALKTHROUGH_STYLE: str = (
-    "keep the room exactly as photographed; do not add, remove or change furniture, walls, windows or layout; "
-    "photorealistic architectural real estate cinematography, steady gimbal stabilization, natural balanced lighting"
+    "photorealistic architectural real estate cinematography, steady gimbal stabilization, "
+    "natural balanced interior/exterior lighting, preserve exact room geometry, walls, windows, "
+    "flooring, and furniture layout with no morphing or added objects"
 )
 
 REAL_ESTATE_PRESETS: List[Dict[str, str]] = [

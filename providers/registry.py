@@ -4,11 +4,9 @@ from app.config import get_settings
 from providers.base import VideoProvider
 from providers.deapi import DeapiVideoProvider
 from providers.ffmpeg_kenburns import FFmpegKenBurnsProvider, default_kenburns_provider
-from providers.kie import KieVideoProvider
 
 _PROVIDER_MAP: Dict[str, Type[VideoProvider]] = {
     "deapi": DeapiVideoProvider,
-    "kie": KieVideoProvider,
     "ffmpeg": FFmpegKenBurnsProvider,
 }
 

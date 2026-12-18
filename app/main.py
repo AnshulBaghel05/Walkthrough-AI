@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 settings = get_settings()
 
-VALID_PROVIDERS = {"deapi", "kie", "ffmpeg"}
+VALID_PROVIDERS = {"deapi", "ffmpeg"}
 
 
 def verify_ffmpeg_installed() -> bool:
@@ -198,7 +198,6 @@ async def health_check() -> Dict[str, Any]:
         "status": "healthy" if is_ffmpeg_ready else "degraded",
         "ffmpeg_available": is_ffmpeg_ready,
         "deapi_configured": bool(curr.DEAPI_API_KEY),
-        "kie_configured": bool(curr.KIE_API_KEY),
         "provider": curr.VIDEO_PROVIDER,
         "runtime": "python-fastapi",
         "capabilities": {
@@ -217,7 +216,6 @@ async def health_check() -> Dict[str, Any]:
 def list_providers() -> Dict[str, Any]:
     curr = get_settings()
     deapi_ready = bool(curr.DEAPI_API_KEY)
-    kie_ready = bool(curr.KIE_API_KEY)
     default_provider = curr.VIDEO_PROVIDER
     if default_provider == "deapi" and not deapi_ready:
         default_provider = "ffmpeg"
@@ -230,13 +228,6 @@ def list_providers() -> Dict[str, Any]:
                 "name": "DeAPI AI (Image-to-Video)",
                 "description": "Realistic AI property walkthrough generation via DeAPI v2 (/api/v2/videos/animations).",
                 "is_available": deapi_ready,
-                "offline": False,
-            },
-            {
-                "id": "kie",
-                "name": "Kie.ai (wan/2-7-image-to-video)",
-                "description": "720p 5-15s image-to-video via wan/2-7-image-to-video.",
-                "is_available": kie_ready,
                 "offline": False,
             },
             {
@@ -396,12 +387,6 @@ async def create_job(
             detail="DEAPI_API_KEY is not configured on the server. Add DEAPI_API_KEY to .env or select Offline FFmpeg.",
         )
 
-    if selected_provider == "kie" and not curr.KIE_API_KEY:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="KIE_API_KEY is not configured on the server. Add KIE_API_KEY to .env or select another provider.",
-        )
-
     # Parse optional per-scene settings safely
     scene_overrides: List[Dict[str, Any]] = []
     if scene_settings_json:
@@ -423,11 +408,7 @@ async def create_job(
 
     processed_images_bytes = validate_and_process_image_list(file_tuples)
 
-    chosen_model = (
-        (model or curr.DEAPI_DEFAULT_MODEL).strip()
-        if selected_provider == "deapi"
-        else ("wan/2-7-image-to-video" if selected_provider == "kie" else None)
-    )
+    chosen_model = (model or curr.DEAPI_DEFAULT_MODEL).strip() if selected_provider == "deapi" else None
     job_settings_payload: Dict[str, Any] = {
         k: v
         for k, v in {

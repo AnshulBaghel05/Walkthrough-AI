@@ -48,13 +48,7 @@ export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
   }, [job]);
 
   const isServerless = Boolean(health?.capabilities?.serverless);
-  const providerLabel = liveJob.provider === 'kie' ? 'Kie.ai' : 'deAPI';
-  const isStitched = Boolean(
-    !isServerless &&
-      (health?.capabilities?.multi_clip_stitching ||
-        (liveJob.actual_duration_s != null && liveJob.actual_duration_s > 0) ||
-        !(liveJob.clip_urls && liveJob.clip_urls.length > 1))
-  );
+  const isStitched = Boolean(health?.capabilities?.multi_clip_stitching ?? !(liveJob.clip_urls && liveJob.clip_urls.length > 1));
 
   // Build ordered playback candidate URLs for every scene clip.
   // - Serverless (Vercel): prefer direct DeAPI result_url first (avoids 4.5 MB Lambda cap & supports native 206 ranges),
@@ -234,10 +228,8 @@ export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
         </h1>
         <p className="text-sm text-slate-600 max-w-xl mx-auto">
           {isPlaylist
-            ? `Playing all ${totalClips} ${providerLabel} scene clips sequentially. Select any scene below or download individual MP4 clips.`
-            : `Single stitched walkthrough MP4${
-                liveJob.actual_duration_s ? ` (${liveJob.actual_duration_s.toFixed(1)}s)` : ''
-              } with 0.5s crossfade transitions.`}
+            ? `Playing all ${totalClips} DeAPI AI scene clips sequentially. Select any scene below or download individual MP4 clips.`
+            : 'High-definition walkthrough video ready for listing portals, MLS, virtual tours, and social media.'}
         </p>
       </div>
 
@@ -352,11 +344,11 @@ export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
 
       {/* Generation Metadata & Export Controls */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div className="text-xs text-slate-600 space-y-1 tabular-nums">
+        <div className="text-xs text-slate-600 space-y-1">
           <div>
             Engine:{' '}
-            <strong className="font-mono text-slate-900">
-              {providerLabel}
+            <strong className="uppercase font-mono text-slate-900">
+              DeAPI AI
             </strong>
             {liveJob.model ? ` • Model: ${liveJob.model}` : ''}
           </div>
@@ -364,18 +356,18 @@ export const VideoResultScreen: React.FC<VideoResultScreenProps> = ({
             Output:{' '}
             <strong>
               {isStitched
-                ? `${s.width && s.height ? `${String(s.width)}×${String(s.height)}` : '1280×720'} Walkthrough MP4${
-                    liveJob.actual_duration_s ? ` (${liveJob.actual_duration_s.toFixed(1)}s)` : ''
-                  }`
-                : `${totalClips} ${providerLabel} Scene MP4 Clip(s)`}
+                ? '1920×1080 MP4 (H.264 @ 30 FPS)'
+                : `${totalClips} DeAPI Scene MP4 Clip(s)`}
             </strong>{' '}
             • {liveJob.images?.length || totalClips} Scene(s)
           </div>
-          {(Boolean(s.aspect_ratio) || Boolean(s.preset) || Boolean(s.duration_s)) && (
+          {(Boolean(s.aspect_ratio) || Boolean(s.preset) || Boolean(s.frames)) && (
             <div className="text-slate-500">
               {s.aspect_ratio ? `Aspect: ${String(s.aspect_ratio)} ` : ''}
-              {s.duration_s ? `• ${String(s.duration_s)}s/clip ` : ''}
-              {s.preset ? `• Motion: ${String(s.preset)}` : ''}
+              {s.width && s.height ? `(${String(s.width)}×${String(s.height)}) ` : ''}
+              {s.frames ? `• ${String(s.frames)} frames ` : ''}
+              {s.fps ? `@ ${String(s.fps)}fps ` : ''}
+              {s.preset ? `• Preset: ${String(s.preset)}` : ''}
             </div>
           )}
         </div>
