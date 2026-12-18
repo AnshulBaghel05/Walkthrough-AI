@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Film, CheckCircle, AlertCircle, Sparkles } from 'lucide-react';
+import { Film } from 'lucide-react';
 import { UploadScreen } from './components/UploadScreen';
 import { JobProgressScreen } from './components/JobProgressScreen';
 import { VideoResultScreen } from './components/VideoResultScreen';
 import { fetchHealth, fetchJob, JobDetail, HealthResponse } from './api/client';
 
-type ScreenState = 'upload' | 'job' | 'result';
+type WalkthroughScreenState = 'upload' | 'job' | 'result';
 const ACTIVE_JOB_STORAGE_KEY = 'walkthrough_active_job_id';
 
 function readPersistedJobId(): string | null {
@@ -40,7 +40,7 @@ function writePersistedJobId(jobId: string | null): void {
 }
 
 export function App() {
-  const [currentScreen, setCurrentScreen] = useState<ScreenState>('upload');
+  const [currentScreen, setCurrentScreen] = useState<WalkthroughScreenState>('upload');
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [completedJob, setCompletedJob] = useState<JobDetail | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -108,12 +108,13 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
-      {/* Top Navigation Bar */}
+      {/* 3-Zone Top Navigation Bar */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-50">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
-          <div
+        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
+          <button
+            type="button"
             onClick={handleNewWalkthrough}
-            className="flex items-center gap-3 cursor-pointer group"
+            className="flex items-center gap-3 cursor-pointer group text-left"
           >
             <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white shadow-sm group-hover:bg-blue-700 transition">
               <Film className="w-5 h-5" />
@@ -122,33 +123,22 @@ export function App() {
               <span className="font-extrabold text-slate-900 text-lg tracking-tight">
                 Walkthrough <span className="text-blue-600">AI</span>
               </span>
-              <span className="hidden sm:inline-block ml-2 text-xs text-slate-400 font-medium">
-                Real Estate Video Engine
-              </span>
             </div>
-          </div>
+          </button>
 
-          <div className="flex items-center gap-2.5">
-            {health && (
-              <>
-                <div
-                  className={`hidden sm:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
-                    health.deapi_configured
-                      ? 'bg-blue-50 text-blue-700 border-blue-200'
-                      : 'bg-amber-50 text-amber-800 border-amber-200'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>{health.deapi_configured ? 'DeAPI Connected' : 'DeAPI Key Unset'}</span>
-                </div>
-                <div
-                  className="hidden md:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border bg-slate-100 text-slate-700 border-slate-200"
-                  title="DeAPI Serverless Walkthrough Engine"
-                >
-                  <CheckCircle className="w-3.5 h-3.5 text-blue-600" />
-                  <span>DeAPI v2 Demo</span>
-                </div>
-              </>
+          <div className="hidden md:flex items-center text-xs font-medium text-slate-500">
+            {health ? (
+              <span>
+                {health.deapi_configured && health.kie_configured
+                  ? 'deAPI + Kie.ai Ready'
+                  : health.deapi_configured
+                  ? 'deAPI Ready'
+                  : health.kie_configured
+                  ? 'Kie.ai Ready'
+                  : 'Server Keys Unset'}
+              </span>
+            ) : (
+              <span>Property Media Engine</span>
             )}
           </div>
         </div>
@@ -170,7 +160,10 @@ export function App() {
         ) : (
           <>
             {currentScreen === 'upload' && (
-              <UploadScreen health={health} onJobStarted={handleJobStarted} />
+              <UploadScreen
+                health={health}
+                onJobStarted={handleJobStarted}
+              />
             )}
             {currentScreen === 'job' && activeJobId && (
               <JobProgressScreen
@@ -194,7 +187,7 @@ export function App() {
       {/* Footer */}
       <footer className="bg-white border-t border-slate-200 py-6 text-center text-xs text-slate-500">
         <div className="max-w-6xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>Walkthrough AI • Real Estate Property Video Generator</span>
+          <span>Walkthrough AI • Real Estate Property Video Studio</span>
           <span>Notice: AI-generated; not an exact representation of the property.</span>
         </div>
       </footer>

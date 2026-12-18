@@ -130,13 +130,15 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
   };
 
   const getProviderLabel = (providerId?: string | null) => {
-    if (!providerId || providerId === 'deapi') return 'DeAPI AI';
+    if (!providerId || providerId === 'deapi') return 'deAPI';
+    if (providerId === 'kie') return 'Kie.ai';
     return providerId;
   };
 
   const clips = job?.per_clip_progress || [];
   const totalClips = clips.length || 1;
   const completedClips = clips.filter((c) => c.status === 'completed').length;
+  const failedClipsCount = clips.filter((c) => c.status === 'failed').length;
 
   // Real aggregated percentage from completed clips + active DeAPI remote_progress
   const weightedSum = clips.reduce((acc, c) => {
@@ -224,36 +226,40 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
 
         <p className="text-sm text-slate-600 max-w-lg mx-auto">
           {isServerless
-            ? 'Generating each uploaded scene via DeAPI v2 image-to-video in exact room order.'
-            : 'Processing every uploaded scene in order and stitching smooth crossfade transitions into 1080p MP4.'}
+            ? `Generating each uploaded scene via ${getProviderLabel(job?.provider)} in exact room order.`
+            : 'Processing clips sequentially with rate-limit protection and stitching 0.5s crossfades into one walkthrough MP4.'}
         </p>
       </div>
 
       {/* Error Banner */}
       {(errorMsg || job?.error) && (
-        <div className="bg-red-50 border-l-4 border-red-500 p-4 rounded-md space-y-3">
+        <div className="bg-red-50 border border-red-200 p-4 rounded-xl space-y-3">
           <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
+            <AlertTriangle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
             <div className="flex-1 text-sm text-red-800 font-medium">
               {job?.error || errorMsg}
             </div>
           </div>
-          <div className="flex gap-3 pt-1">
+          <div className="flex flex-wrap gap-3 pt-1">
             {!isServerless && (
               <button
                 type="button"
                 disabled={isRetrying}
                 onClick={handleRetry}
-                className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-md transition disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-4 py-2 rounded-lg transition disabled:opacity-50"
               >
                 <RotateCcw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
-                {isRetrying ? 'Retrying...' : 'Retry Job'}
+                {isRetrying
+                  ? 'Retrying Failed Clips...'
+                  : completedClips > 0
+                  ? `Retry Failed Clips Only (${completedClips}/${totalClips} Kept)`
+                  : 'Retry Job'}
               </button>
             )}
             <button
               type="button"
               onClick={onBackToUpload}
-              className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold px-3.5 py-1.5 rounded-md transition"
+              className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold px-3.5 py-2 rounded-lg transition"
             >
               Start New Walkthrough
             </button>
@@ -265,10 +271,10 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-4">
         <div className="flex items-center justify-between text-sm">
           <span className="font-semibold text-slate-700 flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-500" />
-            Overall Walkthrough Progress
+            <Sparkles className="w-4 h-4 text-blue-600" />
+            {job?.progress_label || `Clip ${Math.min(totalClips, completedClips + 1)} of ${totalClips}`}
           </span>
-          <span className="font-mono font-bold text-slate-900">{progressPercent}%</span>
+          <span className="font-mono font-bold text-slate-900 tabular-nums">{progressPercent}%</span>
         </div>
 
         <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
@@ -278,14 +284,15 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
           />
         </div>
 
-        <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+        <div className="flex items-center justify-between text-xs text-slate-500 pt-1 tabular-nums">
           <span>
             Engine:{' '}
             <strong className="text-slate-800">{getProviderLabel(job?.provider)}</strong>
             {job?.model ? ` (${job.model})` : ''}
           </span>
           <span>
-            Clips Completed: {completedClips} of {totalClips}
+            Completed: {completedClips} of {totalClips}
+            {failedClipsCount > 0 ? ` (${failedClipsCount} failed)` : ''}
           </span>
         </div>
       </div>
@@ -311,10 +318,13 @@ export const JobProgressScreen: React.FC<JobProgressScreenProps> = ({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-medium text-slate-900 flex items-center gap-2 flex-wrap">
-                      <span>Scene {idx + 1}</span>
+                      <span>
+                        Clip {idx + 1} of {totalClips}
+                        {img.room_label ? ` • ${img.room_label}` : ''}
+                      </span>
                       {clip?.remote_request_id && (
                         <span className="text-[11px] font-mono text-slate-400">
-                          DeAPI ID: {clip.remote_request_id.substring(0, 8)}...
+                          Task ID: {clip.remote_request_id.substring(0, 12)}
                         </span>
                       )}
                     </div>

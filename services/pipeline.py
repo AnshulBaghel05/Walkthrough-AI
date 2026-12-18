@@ -122,6 +122,12 @@ async def process_single_clip(
             if not clip:
                 raise RuntimeError(f"Clip {clip_id} not found in database")
 
+            # Partial-retry guarantee: reuse existing completed clip file on disk
+            if clip.status == ClipStatus.COMPLETED.value and clip.path:
+                existing_path = Path(clip.path)
+                if existing_path.exists() and existing_path.stat().st_size > 0:
+                    return existing_path
+
             clip.status = ClipStatus.GENERATING.value
             clip.remote_progress = 0.0
             db.commit()
@@ -142,11 +148,14 @@ async def process_single_clip(
             if daily_budget_exceeded and provider.name != "ffmpeg":
                 clip.fallback_used = "daily_spend_limit_exceeded"
 
-            # Determine clip duration cleanly
-            duration_s = float(job_settings.get("duration_s") or 3.5)
+            # Determine clip duration cleanly (adaptive >=15s walkthrough when <4 photos)
+            duration_s = float(job_settings.get("duration_s") or 5.0)
+            if total_images < 4:
+                min_per_clip = (15.0 + max(0, total_images - 1) * 0.5) / max(1, total_images)
+                duration_s = max(duration_s, float(int(min_per_clip + 0.999)))
             if job_settings.get("frames") and job_settings.get("fps"):
                 try:
-                    duration_s = max(1.0, float(job_settings["frames"]) / float(job_settings["fps"]))
+                    duration_s = max(duration_s, float(job_settings["frames"]) / float(job_settings["fps"]))
                 except (ValueError, ZeroDivisionError):
                     pass
 
@@ -385,7 +394,7 @@ async def run_pipeline_for_job(job_id: str, custom_provider: Optional[VideoProvi
         await default_stitcher.stitch_clips(
             clip_paths=generated_clip_paths,
             out_path=final_video_path,
-            transition_duration_s=0.65,
+            transition_duration_s=0.5,
             width=stitch_w,
             height=stitch_h,
             fps=stitch_fps,

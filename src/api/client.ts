@@ -1,9 +1,12 @@
+export type ProviderId = 'deapi' | 'kie';
+
 export interface ProviderItem {
   id: string;
   name: string;
   description: string;
   is_available: boolean;
   offline: boolean;
+  supports_image_to_video?: boolean;
 }
 
 export interface ProvidersResponse {
@@ -82,6 +85,7 @@ export interface PresetsResponse {
 export interface SceneSettingOverride {
   preset?: string;
   custom_prompt?: string;
+  room_label?: string;
 }
 
 export interface CreateJobOptions {
@@ -109,6 +113,7 @@ export interface ImageDetail {
   motion_hint: string | null;
   preset?: string | null;
   custom_prompt?: string | null;
+  room_label?: string | null;
 }
 
 export interface ClipDetail {
@@ -118,6 +123,7 @@ export interface ClipDetail {
   status: 'queued' | 'generating' | 'completed' | 'failed';
   path: string | null;
   error: string | null;
+  insufficient_credit?: boolean;
   provider_used?: string | null;
   fallback_used?: string | null;
   remote_request_id?: string | null;
@@ -148,6 +154,8 @@ export interface JobDetail {
   model?: string | null;
   settings?: Record<string, unknown> | null;
   error: string | null;
+  progress_label?: string | null;
+  actual_duration_s?: number | null;
   output_url: string | null;
   videoUrl?: string | null;
   thumbnailUrl?: string | null;
@@ -174,6 +182,7 @@ export interface HealthResponse {
   status: string;
   ffmpeg_available: boolean;
   deapi_configured?: boolean;
+  kie_configured?: boolean;
   provider: string;
   runtime?: string;
   capabilities?: HealthCapabilities;
@@ -499,6 +508,7 @@ export async function submitClipToServerless(
   sceneIndex: number,
   totalScenes: number,
   opts: {
+    provider?: string;
     model?: string;
     aspectRatio?: string;
     width?: number;
@@ -511,6 +521,7 @@ export async function submitClipToServerless(
     negativePrompt?: string;
     preset?: string;
     customPrompt?: string;
+    roomLabel?: string;
   },
   signal?: AbortSignal
 ): Promise<ClipSubmitResponse> {
@@ -518,6 +529,7 @@ export async function submitClipToServerless(
   formData.append('files', file);
   formData.append('scene_index', String(sceneIndex));
   formData.append('total_scenes', String(totalScenes));
+  if (opts.provider) formData.append('provider', opts.provider);
   if (opts.model) formData.append('model', opts.model);
   if (opts.aspectRatio) formData.append('aspect_ratio', opts.aspectRatio);
   if (opts.width != null) formData.append('width', String(opts.width));
@@ -530,6 +542,7 @@ export async function submitClipToServerless(
   if (opts.negativePrompt) formData.append('negative_prompt', opts.negativePrompt);
   if (opts.preset) formData.append('preset', opts.preset);
   if (opts.customPrompt) formData.append('custom_prompt', opts.customPrompt);
+  if (opts.roomLabel) formData.append('room_label', opts.roomLabel);
 
   const res = await requestFetch(getUrl('/jobs/clip'), {
     method: 'POST',
@@ -545,9 +558,10 @@ export async function submitClipToServerless(
 }
 
 export async function finalizeServerlessJob(payload: {
+  provider?: string;
   model: string;
   settings: Record<string, unknown>;
-  clips: Array<{ r: string; p?: string; n: string }>;
+  clips: Array<{ r: string; p?: string; n: string; pr?: ProviderId }>;
 }): Promise<JobCreateResponse> {
   const res = await requestFetch(getUrl('/jobs/finalize'), {
     method: 'POST',
@@ -581,13 +595,16 @@ export async function reorderJobImages(jobId: string, imageIds: string[]): Promi
   }
 }
 
-export async function retryJob(jobId: string): Promise<void> {
+export async function retryJob(
+  jobId: string
+): Promise<{ status: string; job_id: string; preserved_clips?: number; retrying_clips?: number }> {
   const res = await requestFetch(getUrl(`/jobs/${encodeURIComponent(jobId)}/retry`), {
     method: 'POST',
   });
   if (!res.ok) {
     throw new Error(await extractErrorMessage(res, 'Retry failed'));
   }
+  return res.json();
 }
 
 export function getVideoUrl(jobId: string, clipIndex?: number): string {

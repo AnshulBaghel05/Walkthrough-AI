@@ -39,6 +39,7 @@ interface FileWithMeta {
   sizeMb: number;
   preset: string;
   customPrompt: string;
+  roomLabel: string;
 }
 
 interface SubmissionProgress {
@@ -58,6 +59,16 @@ const MAX_UPLOAD_MB = 25;
 const MAX_IMAGES = 50;
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const DEFAULT_MODEL_SLUG = 'Ltx2_5_22B_Dist_INT8';
+const ROOM_LABELS = [
+  'Exterior',
+  'Entrance',
+  'Living Room',
+  'Kitchen',
+  'Bedroom',
+  'Bathroom',
+  'Garden / Patio',
+];
+const CROSSFADE_S = 0.5;
 
 const ASPECT_OPTIONS: { id: string; label: string; rw: number; rh: number }[] = [
   { id: '16:9', label: '16:9 Landscape', rw: 16, rh: 9 },
@@ -125,9 +136,13 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted }) => {
+export const UploadScreen: React.FC<UploadScreenProps> = ({
+  health,
+  onJobStarted,
+}) => {
   const [items, setItems] = useState<FileWithMeta[]>([]);
   const [providers, setProviders] = useState<ProviderItem[]>([]);
+  const [selectedProvider, setSelectedProvider] = useState<'deapi' | 'kie'>('deapi');
   const [providersError, setProvidersError] = useState<string | null>(null);
 
   // DeAPI dynamic model & preset state
@@ -137,13 +152,14 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
   const [selectedModelSlug, setSelectedModelSlug] = useState<string>(DEFAULT_MODEL_SLUG);
 
   const [presets, setPresets] = useState<MotionPreset[]>([]);
-  const [globalPreset, setGlobalPreset] = useState<string>('luxury_room_reveal');
+  const [globalPreset, setGlobalPreset] = useState<string>('slow_push_in');
   const [globalCustomPrompt, setGlobalCustomPrompt] = useState<string>('');
   const [negativePrompt, setNegativePrompt] = useState<string>('');
 
-  // Generation settings derived dynamically from selected DeAPI model
+  // Generation settings derived dynamically from selected DeAPI model or Kie 5s default
   const [aspectRatio, setAspectRatio] = useState<string>('16:9');
-  const [frames, setFrames] = useState<number>(97);
+  const [kieClipDurationS, setKieClipDurationS] = useState<number>(5);
+  const [frames, setFrames] = useState<number>(120);
   const [fps, setFps] = useState<number>(24);
   const [steps, setSteps] = useState<number>(8);
   const [guidance, setGuidance] = useState<number>(7.5);
@@ -240,7 +256,8 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
 
     const minFr = lim.min_frames ?? 25;
     const maxFr = lim.max_frames ?? 241;
-    const nextFr = Math.max(minFr, Math.min(maxFr, defs.frames ?? Math.min(maxFr, nextFps * 4)));
+    const fiveSecTarget = Math.min(maxFr, nextFps * 5);
+    const nextFr = Math.max(minFr, Math.min(maxFr, defs.frames && defs.frames >= fiveSecTarget ? defs.frames : fiveSecTarget));
     setFrames(nextFr);
 
     const minSt = lim.min_steps ?? 1;
@@ -296,13 +313,15 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
       return;
     }
 
-    const newItems: FileWithMeta[] = valid.map((file) => ({
+    const baseOffset = items.length;
+    const newItems: FileWithMeta[] = valid.map((file, i) => ({
       id: Math.random().toString(36).substring(2, 9),
       file,
       previewUrl: URL.createObjectURL(file),
       sizeMb: file.size / (1024 * 1024),
       preset: '',
       customPrompt: '',
+      roomLabel: ROOM_LABELS[(baseOffset + i) % ROOM_LABELS.length],
     }));
 
     setItems((prev) => [...prev, ...newItems]);
@@ -396,7 +415,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
 
   const handleDragEndItem = () => setDraggedIndex(null);
 
-  const updateSceneMeta = (index: number, field: 'preset' | 'customPrompt', value: string) => {
+  const updateSceneMeta = (index: number, field: 'preset' | 'customPrompt' | 'roomLabel', value: string) => {
     setItems((prev) => {
       const copy = [...prev];
       if (!copy[index]) return prev;
@@ -437,8 +456,10 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         await createSampleBlob('1. Exterior Facade', '#1e293b'),
         await createSampleBlob('2. Living Room', '#0f766e'),
         await createSampleBlob('3. Chef Kitchen', '#334155'),
+        await createSampleBlob('4. Primary Bedroom', '#1e3a8a'),
       ];
-      const presetDefaults = ['exterior_property_reveal', 'luxury_room_reveal', 'kitchen_showcase'];
+      const presetDefaults = ['slow_push_in', 'slow_pan', 'kitchen_showcase', 'bedroom_showcase'];
+      const roomDefaults = ['Exterior', 'Living Room', 'Kitchen', 'Bedroom'];
       const newItems: FileWithMeta[] = sampleFiles.map((file, idx) => ({
         id: Math.random().toString(36).substring(2, 9),
         file,
@@ -446,6 +467,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         sizeMb: file.size / (1024 * 1024),
         preset: presetDefaults[idx] || '',
         customPrompt: '',
+        roomLabel: roomDefaults[idx] || 'Room',
       }));
 
       setItems(newItems);
@@ -456,9 +478,40 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
     }
   };
 
-  const deapiProvider = providers.find((p) => p.id === 'deapi');
-  const isProviderReady = deapiProvider ? deapiProvider.is_available : Boolean(health?.deapi_configured);
-  const isServerlessRuntime = Boolean(health?.capabilities?.serverless ?? true);
+  const activeProviderMeta = providers.find((p) => p.id === selectedProvider);
+  const isProviderReady = activeProviderMeta
+    ? activeProviderMeta.is_available
+    : selectedProvider === 'kie'
+    ? Boolean(health?.kie_configured)
+    : Boolean(health?.deapi_configured);
+  const isServerlessRuntime = Boolean(health?.capabilities?.serverless ?? false);
+  const hasFfmpegStitching = Boolean(health?.capabilities?.multi_clip_stitching ?? true);
+
+  const walkthroughEstimate = useMemo(() => {
+    const count = items.length;
+    const baseClipS =
+      selectedProvider === 'kie'
+        ? kieClipDurationS
+        : Number((frames / Math.max(1, fps)).toFixed(1));
+    const maxClipS =
+      selectedProvider === 'kie'
+        ? 15
+        : Math.max(5, Math.floor((selectedModel?.limits?.max_frames ?? 241) / Math.max(1, fps)));
+    let effectiveClipS = Math.max(5, Math.min(maxClipS, baseClipS));
+    let autoExtended = false;
+    if (count > 0 && count < 4) {
+      const neededPerClip = Math.ceil((15.0 + Math.max(0, count - 1) * CROSSFADE_S) / count);
+      if (neededPerClip > effectiveClipS) {
+        effectiveClipS = Math.min(maxClipS, neededPerClip);
+        autoExtended = true;
+      }
+    }
+    const stitchedTotalS =
+      count === 0
+        ? 0
+        : Number(Math.max(effectiveClipS, count * effectiveClipS - Math.max(0, count - 1) * CROSSFADE_S).toFixed(1));
+    return { count, effectiveClipS, stitchedTotalS, autoExtended };
+  }, [items.length, selectedProvider, kieClipDurationS, frames, fps, selectedModel]);
 
   const handleCancelSubmit = () => {
     submitAbortRef.current?.abort();
@@ -472,8 +525,10 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
     }
     if (!isProviderReady) {
       setErrorMsg(
-        modelsError ||
-          'DeAPI AI requires DEAPI_API_KEY configured on the server before generating videos.'
+        selectedProvider === 'kie'
+          ? 'Kie.ai requires KIE_API_KEY configured on the server before generating videos.'
+          : modelsError ||
+              'DeAPI AI requires DEAPI_API_KEY configured on the server before generating videos.'
       );
       return;
     }
@@ -488,8 +543,11 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
     const supportsSteps = selectedModel?.features?.supports_steps !== false;
     const supportsGuidance = selectedModel?.features?.supports_guidance === true;
     const supportsNeg = selectedModel?.features?.supports_negative_prompt !== false;
-    const chosenModel = selectedModelSlug || DEFAULT_MODEL_SLUG;
-    const durationS = Number((frames / Math.max(1, fps)).toFixed(2));
+    const chosenModel =
+      selectedProvider === 'kie'
+        ? 'wan/2-7-image-to-video'
+        : selectedModelSlug || DEFAULT_MODEL_SLUG;
+    const durationS = walkthroughEstimate.effectiveClipS;
 
     try {
       if (!isServerlessRuntime) {
@@ -497,18 +555,19 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         const sceneSettings = items.map((i) => ({
           preset: i.preset || undefined,
           custom_prompt: i.customPrompt.trim() || undefined,
+          room_label: i.roomLabel || undefined,
         }));
         const res = await createJob(rawFiles, {
-          provider: 'deapi',
+          provider: selectedProvider,
           model: chosenModel,
           aspectRatio,
-          width: computedResolution.width,
-          height: computedResolution.height,
+          width: selectedProvider === 'deapi' ? computedResolution.width : undefined,
+          height: selectedProvider === 'deapi' ? computedResolution.height : undefined,
           durationS,
-          frames,
-          fps,
-          steps: supportsSteps ? steps : undefined,
-          guidance: supportsGuidance ? guidance : undefined,
+          frames: selectedProvider === 'deapi' ? frames : undefined,
+          fps: selectedProvider === 'deapi' ? fps : 24,
+          steps: selectedProvider === 'deapi' && supportsSteps ? steps : undefined,
+          guidance: selectedProvider === 'deapi' && supportsGuidance ? guidance : undefined,
           negativePrompt: supportsNeg ? negativePrompt : undefined,
           preset: globalPreset,
           customPrompt: globalCustomPrompt.trim() || undefined,
@@ -518,8 +577,8 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         return;
       }
 
-      // Serverless per-scene submission: keeps every payload small and handles DeAPI per-minute 429 cooldowns gracefully
-      const collectedClips: Array<{ r: string; p?: string; n: string }> = [];
+      // Serverless per-scene submission
+      const collectedClips: Array<{ r: string; p?: string; n: string; pr?: 'deapi' | 'kie' }> = [];
       let actualModelUsed = chosenModel;
       let resolvedDimensions = computedResolution;
       let resolvedFrames = frames;
@@ -537,9 +596,9 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
             totalScenes: items.length,
             phase: 'submitting',
             cooldownSec: 0,
-            message: `Preparing Scene ${idx + 1} of ${items.length} for DeAPI...`,
+            message: `Preparing Clip ${idx + 1} of ${items.length} for ${selectedProvider === 'kie' ? 'Kie.ai' : 'deAPI'}...`,
           });
-          await sleepWithAbort(1500, abortController.signal);
+          await sleepWithAbort(1000, abortController.signal);
         }
 
         let clipResp = null;
@@ -554,7 +613,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
             totalScenes: items.length,
             phase: 'submitting',
             cooldownSec: 0,
-            message: `Submitting Scene ${idx + 1} of ${items.length} to DeAPI AI...`,
+            message: `Submitting Clip ${idx + 1} of ${items.length} to ${selectedProvider === 'kie' ? 'Kie.ai' : 'deAPI'}...`,
           });
 
           try {
@@ -563,18 +622,20 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
               idx,
               items.length,
               {
+                provider: selectedProvider,
                 model: actualModelUsed,
                 aspectRatio,
-                width: computedResolution.width,
-                height: computedResolution.height,
+                width: selectedProvider === 'deapi' ? computedResolution.width : undefined,
+                height: selectedProvider === 'deapi' ? computedResolution.height : undefined,
                 durationS,
-                frames,
-                fps,
-                steps: supportsSteps ? steps : undefined,
-                guidance: supportsGuidance ? guidance : undefined,
+                frames: selectedProvider === 'deapi' ? frames : undefined,
+                fps: selectedProvider === 'deapi' ? fps : 24,
+                steps: selectedProvider === 'deapi' && supportsSteps ? steps : undefined,
+                guidance: selectedProvider === 'deapi' && supportsGuidance ? guidance : undefined,
                 negativePrompt: supportsNeg ? negativePrompt : undefined,
                 preset: scenePreset,
                 customPrompt: sceneCustom,
+                roomLabel: item.roomLabel,
               },
               abortController.signal
             );
@@ -596,7 +657,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
                   totalScenes: items.length,
                   phase: 'cooldown',
                   cooldownSec: remaining,
-                  message: `DeAPI minute rate-limit window active (${idx} of ${items.length} queued). Automatically submitting Scene ${idx + 1} in ${remaining}s...`,
+                  message: `Rate-limit window active (${idx} of ${items.length} queued). Automatically submitting Clip ${idx + 1} in ${remaining}s...`,
                 });
                 await sleepWithAbort(1000, abortController.signal);
               }
@@ -607,7 +668,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         }
 
         if (!clipResp) {
-          throw new Error(`Unable to submit Scene ${idx + 1} after rate-limit cooldown retries.`);
+          throw new Error(`Unable to submit Clip ${idx + 1} after rate-limit cooldown retries.`);
         }
 
         actualModelUsed = clipResp.model_used || actualModelUsed;
@@ -620,6 +681,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
 
         collectedClips.push({
           r: clipResp.request_id,
+          pr: selectedProvider,
           p: clipResp.preset,
           n: clipResp.filename,
         });
@@ -630,15 +692,17 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         totalScenes: items.length,
         phase: 'finalizing',
         cooldownSec: 0,
-        message: 'All scenes queued on DeAPI! Opening live generation tracker...',
+        message: 'All clips queued! Opening live walkthrough tracker...',
       });
 
       const finalized = await finalizeServerlessJob({
+        provider: selectedProvider,
         model: actualModelUsed,
         settings: {
           aspect_ratio: aspectRatio,
           width: resolvedDimensions.width,
           height: resolvedDimensions.height,
+          duration_s: durationS,
           frames: resolvedFrames,
           fps: resolvedFps,
           preset: globalPreset,
@@ -685,23 +749,32 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
       {/* Hero Header */}
       <div className="text-center space-y-2">
         <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">
-          Transform Real Estate Photos into Cinematic Walkthroughs
+          Multi-Photo Property Walkthroughs
         </h1>
         <p className="text-slate-600 max-w-2xl mx-auto text-sm sm:text-base">
-          Upload property photos, sequence rooms, choose architectural camera motions powered by DeAPI
-          image-to-video, and export your walkthrough scenes.
+          Upload 3–6 property photos in room order (Exterior, Entrance, Living, Kitchen, Bedroom, Bathroom), pick your provider (deAPI or Kie.ai), and produce a 15–30s walkthrough MP4.
         </p>
       </div>
 
+      {/* Serverless FFmpeg Disclosure */}
+      {health && !hasFfmpegStitching && (
+        <div className="bg-amber-50 border border-amber-200 p-4 rounded-xl flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+          <div className="text-xs sm:text-sm text-amber-900">
+            <strong>Serverless Mode Active:</strong> Serverless hosts such as Vercel do not include FFmpeg, so individual clips play sequentially in the result player. Deploy via Docker, Railway, Render, Fly.io, or Cloud Run to stitch all clips with 0.5s crossfades into one downloadable MP4.
+          </div>
+        </div>
+      )}
+
       {/* Error Alert */}
       {errorMsg && (
-        <div className="bg-red-50 border-l-4 border-red-500 p-4 rounded-md flex items-start gap-3">
-          <AlertCircle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
+        <div className="bg-red-50 border border-red-200 p-4 rounded-xl flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
           <div className="text-sm text-red-800 flex-1">{errorMsg}</div>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="text-red-500 hover:text-red-700 text-xs font-semibold uppercase"
+            className="text-red-600 hover:text-red-800 text-xs font-semibold uppercase"
           >
             Dismiss
           </button>
@@ -711,10 +784,10 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
       {/* Live Submission / Cooldown Progress Banner */}
       {submissionProgress && (
         <div
-          className={`border-l-4 p-4 rounded-md flex items-center justify-between gap-3 ${
+          className={`border p-4 rounded-xl flex items-center justify-between gap-3 ${
             submissionProgress.phase === 'cooldown'
-              ? 'bg-amber-50 border-amber-500 text-amber-900'
-              : 'bg-blue-50 border-blue-500 text-blue-900'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-blue-50 border-blue-200 text-blue-900'
           }`}
         >
           <div className="flex items-center gap-3 text-sm font-medium">
@@ -895,14 +968,26 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
                     </div>
                   </div>
 
-                  {/* Per-scene preset & prompt override */}
+                  {/* Per-scene room label, preset & prompt override */}
                   <div className="p-3 space-y-2 border-t border-slate-100 text-xs">
+                    <select
+                      aria-label={`Scene ${idx + 1} room tag`}
+                      value={item.roomLabel}
+                      onChange={(e) => updateSceneMeta(idx, 'roomLabel', e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 rounded-md px-2 py-1.5 font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    >
+                      {ROOM_LABELS.map((room) => (
+                        <option key={room} value={room}>
+                          Room: {room}
+                        </option>
+                      ))}
+                    </select>
                     <select
                       value={item.preset}
                       onChange={(e) => updateSceneMeta(idx, 'preset', e.target.value)}
                       className="w-full bg-white border border-slate-200 rounded-md px-2 py-1.5 text-slate-700 focus:outline-none focus:ring-1 focus:ring-blue-500"
                     >
-                      <option value="">Use Walkthrough Default Preset</option>
+                      <option value="">Use Walkthrough Default Motion</option>
                       {presets.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
@@ -924,23 +1009,25 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
         )}
       </section>
 
-      {/* STEP 2: DeAPI AI Engine & Generation Settings */}
+      {/* STEP 2: Video Provider & Generation Settings */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-6">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-bold inline-flex items-center justify-center">
               2
             </span>
-            DeAPI AI Engine & Generation Settings
+            Video Provider & Output Format
           </h2>
-          <button
-            type="button"
-            onClick={() => void loadModels(true)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Refresh DeAPI Models
-          </button>
+          {selectedProvider === 'deapi' && (
+            <button
+              type="button"
+              onClick={() => void loadModels(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh deAPI Models
+            </button>
+          )}
         </div>
 
         {providersError && (
@@ -950,78 +1037,130 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
           </div>
         )}
 
-        {/* Active DeAPI Engine Card */}
-        <div className="p-4 rounded-xl border border-blue-600 bg-blue-50/40 flex items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-blue-600" />
-              {deapiProvider?.name || 'DeAPI AI (Image-to-Video)'}
-            </div>
-            <p className="text-xs text-slate-600">
-              {deapiProvider?.description ||
-                'Realistic AI property walkthrough generation via DeAPI v2 (/api/v2/videos/animations).'}
+        {/* Provider Dropdown + Engine Summary */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="walkthrough-provider-select"
+              className="text-xs font-bold text-slate-700 uppercase tracking-wide block"
+            >
+              Video Generation Provider
+            </label>
+            <select
+              id="walkthrough-provider-select"
+              value={selectedProvider}
+              onChange={(e) => setSelectedProvider(e.target.value as 'deapi' | 'kie')}
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="deapi">deAPI (Default)</option>
+              <option value="kie">Kie.ai</option>
+            </select>
+            <p className="text-[11px] text-slate-500">
+              {selectedProvider === 'kie'
+                ? 'Model: wan/2-7-image-to-video (720p, first_frame_url, 5–15s per clip)'
+                : 'Uses deAPI v2 (/api/v2/videos/animations) with live model limits'}
             </p>
           </div>
-          <span
-            className={`text-[11px] font-semibold px-2.5 py-1 rounded-full flex-shrink-0 ${
-              isProviderReady ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-800'
-            }`}
-          >
-            {isProviderReady ? 'API Connected' : 'Key Required'}
-          </span>
+
+          <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                <Cpu className="w-4 h-4 text-blue-600 flex-shrink-0" />
+                <span className="truncate">
+                  {activeProviderMeta?.name || (selectedProvider === 'kie' ? 'Kie.ai' : 'deAPI')}
+                </span>
+              </div>
+              <div className="text-xs text-slate-500 tabular-nums">
+                {walkthroughEstimate.count > 0
+                  ? `${walkthroughEstimate.count} clip(s) × ${walkthroughEstimate.effectiveClipS}s${
+                      walkthroughEstimate.autoExtended ? ' (auto-extended for ≥15s)' : ''
+                    } → ~${walkthroughEstimate.stitchedTotalS}s walkthrough`
+                  : 'Target: 3–6 photos → 15–30s stitched MP4'}
+              </div>
+            </div>
+            <span
+              className={`text-[11px] font-semibold px-2.5 py-1 rounded-md border flex-shrink-0 ${
+                isProviderReady
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              {isProviderReady ? 'API Connected' : 'Key Required'}
+            </span>
+          </div>
         </div>
 
         {!isProviderReady && (
           <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
             <div>
-              <strong>DEAPI_API_KEY is not configured on the server.</strong> Add{' '}
-              <code className="bg-amber-100 px-1 py-0.5 rounded">DEAPI_API_KEY</code> to your Vercel
-              environment variables to generate walkthrough videos.
+              <strong>
+                {selectedProvider === 'kie' ? 'KIE_API_KEY' : 'DEAPI_API_KEY'} is not configured on the server.
+              </strong>{' '}
+              Add{' '}
+              <code className="bg-amber-100 px-1 py-0.5 rounded">
+                {selectedProvider === 'kie' ? 'KIE_API_KEY' : 'DEAPI_API_KEY'}
+              </code>{' '}
+              to your server environment variables to generate videos with this provider.
             </div>
           </div>
         )}
 
-        {/* Dynamic DeAPI Model Parameters */}
+        {/* Provider-Specific Parameters */}
         <div className="space-y-5 border-t border-slate-100 pt-5">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Model Selector */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between">
-                <span>DeAPI Video Model</span>
-                <span className="text-[11px] font-medium normal-case text-slate-500">
-                  {modelsIsLive ? 'Live API Catalog' : isProviderReady ? 'Default Model Ready' : 'Disconnected'}
-                </span>
-              </label>
-              <select
-                value={selectedModelSlug}
-                disabled={models.length === 0 && !isProviderReady}
-                onChange={(e) => setSelectedModelSlug(e.target.value)}
-                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                {models.length === 0 ? (
-                  <option value={DEFAULT_MODEL_SLUG}>
-                    {isProviderReady ? `${DEFAULT_MODEL_SLUG} (Default)` : 'No live DeAPI models loaded'}
-                  </option>
-                ) : (
-                  models.map((m) => (
-                    <option key={m.slug} value={m.slug}>
-                      {m.name} ({m.slug})
+            {selectedProvider === 'deapi' ? (
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between">
+                  <span>deAPI Video Model</span>
+                  <span className="text-[11px] font-medium normal-case text-slate-500">
+                    {modelsIsLive ? 'Live API Catalog' : isProviderReady ? 'Default Model Ready' : 'Disconnected'}
+                  </span>
+                </label>
+                <select
+                  value={selectedModelSlug}
+                  disabled={models.length === 0 && !isProviderReady}
+                  onChange={(e) => setSelectedModelSlug(e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {models.length === 0 ? (
+                    <option value={DEFAULT_MODEL_SLUG}>
+                      {isProviderReady ? `${DEFAULT_MODEL_SLUG} (Default)` : 'No live deAPI models loaded'}
                     </option>
-                  ))
+                  ) : (
+                    models.map((m) => (
+                      <option key={m.slug} value={m.slug}>
+                        {m.name} ({m.slug})
+                      </option>
+                    ))
+                  )}
+                </select>
+                {modelsError && (
+                  <p className="text-[11px] text-amber-700 font-medium">{modelsError}</p>
                 )}
-              </select>
-              {modelsError && (
-                <p className="text-[11px] text-amber-700 font-medium">{modelsError}</p>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between">
+                  <span>Kie.ai Video Model</span>
+                  <span className="text-[11px] font-mono font-semibold text-blue-600">720p</span>
+                </label>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-mono font-medium text-slate-800">
+                  wan/2-7-image-to-video (5–15s, first_frame_url)
+                </div>
+              </div>
+            )}
 
-            {/* Aspect Ratio / Computed Model Resolution */}
+            {/* Aspect Ratio Selector */}
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between">
-                <span>Aspect Ratio & Canvas</span>
-                <span className="text-[11px] font-mono font-semibold text-blue-600">
-                  {computedResolution.width}×{computedResolution.height}px
+                <span>Aspect Ratio & Output</span>
+                <span className="text-[11px] font-mono font-semibold text-blue-600 tabular-nums">
+                  {selectedProvider === 'kie'
+                    ? aspectRatio === '9:16'
+                      ? '720×1280px'
+                      : '1280×720px'
+                    : `${computedResolution.width}×${computedResolution.height}px`}
                 </span>
               </label>
               <select
@@ -1038,12 +1177,39 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
             </div>
           </div>
 
+          {selectedProvider === 'kie' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 flex items-center justify-between tabular-nums">
+                  <span>Clip Duration (per photo)</span>
+                  <span className="font-mono text-blue-600">{kieClipDurationS}s</span>
+                </label>
+                <input
+                  type="range"
+                  min={5}
+                  max={10}
+                  step={1}
+                  value={kieClipDurationS}
+                  onChange={(e) => setKieClipDurationS(Number(e.target.value))}
+                  className="w-full accent-blue-600"
+                />
+                <div className="flex justify-between text-[11px] text-slate-400">
+                  <span>5s (6 photos ≈ 27.5s)</span>
+                  <span>10s</span>
+                </div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600 flex items-center">
+                Rate limit queue enforces ≤20 new requests per 10s, persists every taskId, and skips completed clips on retry.
+              </div>
+            </div>
+          ) : (
+            <>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
             {/* Frames / Duration */}
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
                 <span>Clip Length ({frames} frames)</span>
-                <span className="font-mono text-blue-600">
+                <span className="font-mono text-blue-600 tabular-nums">
                   {(frames / Math.max(1, fps)).toFixed(1)}s
                 </span>
               </label>
@@ -1141,6 +1307,8 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
               />
             </div>
           )}
+          </>
+          )}
         </div>
       </section>
 
@@ -1193,15 +1361,21 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ health, onJobStarted
             className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
           <p className="text-[11px] text-slate-500">
-            Our real estate prompt enhancer automatically preserves room geometry, lighting balance, and furniture layout.
+            Prompt preservation rule automatically appended: &ldquo;keep the room exactly as photographed; do not add, remove or change furniture, walls, windows or layout.&rdquo;
           </p>
         </div>
 
         {/* Submit Bar */}
         <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="text-xs text-slate-500 flex items-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>Live DeAPI v2 Scene Generation • Sequential MP4 Playback & Downloads</span>
+          <div className="text-xs text-slate-600 flex items-center gap-1.5 tabular-nums">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+            <span>
+              {walkthroughEstimate.count > 0
+                ? `${walkthroughEstimate.count} clip(s) × ${walkthroughEstimate.effectiveClipS}s${
+                    hasFfmpegStitching ? ' with 0.5s crossfades' : ''
+                  } (~${walkthroughEstimate.stitchedTotalS}s total)`
+                : 'Ready to generate 15–30s property walkthrough'}
+            </span>
           </div>
 
           <button
